@@ -14,6 +14,7 @@ import (
 
 	"github.com/baardove/my-echo-server/internal/config"
 	"github.com/baardove/my-echo-server/internal/db"
+	"github.com/baardove/my-echo-server/internal/editorial"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -26,25 +27,33 @@ type webTrackDTO struct {
 	AlbumKey      string   `json:"albumKey"`
 	TrackNumber   *int     `json:"trackNumber,omitempty"`
 	DiscNumber    *int     `json:"discNumber,omitempty"`
-	Year          *int     `json:"year,omitempty"`
-	Genre         *string  `json:"genre,omitempty"`
-	Duration      float64  `json:"duration"`
-	Format        string   `json:"format"`
-	FormatDetail  string   `json:"formatDetail,omitempty"`
-	IsHiRes       bool     `json:"isHiRes"`
-	ArtworkHash   *string  `json:"artworkHash,omitempty"`
-	ArrivalUnix      int64    `json:"arrivalUnix"`
-	UserRating       int      `json:"userRating"`
-	UserPlayCount    int      `json:"userPlayCount,omitempty"`
-	OnlinePopularity int      `json:"onlinePopularity,omitempty"`
-	OnlinePlayCount  *int     `json:"onlinePlayCount,omitempty"`
-	OnlineListeners  *int     `json:"onlineListeners,omitempty"`
-	OnlineSource     *string  `json:"onlineSource,omitempty"`
-	BPM              float64  `json:"bpm,omitempty"`
-	VocalStartSec    float64  `json:"vocalStartSec"`
-	VocalEndSec      float64  `json:"vocalEndSec,omitempty"`
-	Energy           float64  `json:"energy,omitempty"`
-	Tags             []string `json:"tags,omitempty"`
+	Year              *int           `json:"year,omitempty"`
+	Genre             *string        `json:"genre,omitempty"`
+	ArtistNationality string         `json:"artistNationality,omitempty"`
+	Audience          []string       `json:"audience,omitempty"`
+	Duration          float64        `json:"duration"`
+	Format            string         `json:"format"`
+	FormatDetail      string         `json:"formatDetail,omitempty"`
+	IsHiRes           bool           `json:"isHiRes"`
+	ArtworkHash       *string        `json:"artworkHash,omitempty"`
+	ArrivalUnix       int64          `json:"arrivalUnix"`
+	UserRating        int            `json:"userRating"`
+	UserPlayCount     int            `json:"userPlayCount,omitempty"`
+	OnlinePopularity  int            `json:"onlinePopularity,omitempty"`
+	OnlinePlayCount   *int           `json:"onlinePlayCount,omitempty"`
+	OnlineListeners   *int           `json:"onlineListeners,omitempty"`
+	OnlineSource      *string        `json:"onlineSource,omitempty"`
+	BPM               float64        `json:"bpm,omitempty"`
+	VocalStartSec     float64        `json:"vocalStartSec"`
+	VocalEndSec       float64        `json:"vocalEndSec,omitempty"`
+	IntroSilenceSec   float64        `json:"introSilenceSec,omitempty"`
+	OutroSilenceSec   float64        `json:"outroSilenceSec,omitempty"`
+	LoudnessDB        float64        `json:"loudnessDB,omitempty"`
+	PeakDB            float64        `json:"peakDB,omitempty"`
+	NormGainDB        float64        `json:"normGainDB,omitempty"`
+	Energy            float64        `json:"energy,omitempty"`
+	Tags              []string       `json:"tags,omitempty"`
+	AudioFeatures     map[string]any `json:"audioFeatures,omitempty"`
 }
 
 type webAlbumDTO struct {
@@ -1461,18 +1470,6 @@ func lookupTrackRating(ratingMap map[string]int, tr db.TrackRecord) int {
 }
 
 func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.SharedTrackStats, analysisMap map[string]db.TrackAnalysis, edGenresByAlb map[string][]string) {
-	if st, ok := lookupTrackStats(statsMap, tr); ok {
-		if st.UserRating != nil && *st.UserRating > 0 {
-			dto.UserRating = *st.UserRating
-		}
-		dto.UserPlayCount = st.UserPlayCount
-		if st.OnlinePopularity != nil {
-			dto.OnlinePopularity = *st.OnlinePopularity
-		}
-		dto.OnlinePlayCount = st.OnlinePlayCount
-		dto.OnlineListeners = st.OnlineListeners
-		dto.OnlineSource = st.OnlineSource
-	}
 	seen := make(map[string]bool)
 	addTag := func(t string) {
 		t = strings.TrimSpace(t)
@@ -1485,11 +1482,49 @@ func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.
 			dto.Tags = append(dto.Tags, t)
 		}
 	}
+	for _, t := range tr.Tags {
+		addTag(t)
+	}
+	var stNat *string
+	var stAud []string
+	if st, ok := lookupTrackStats(statsMap, tr); ok {
+		if st.UserRating != nil && *st.UserRating > 0 {
+			dto.UserRating = *st.UserRating
+		}
+		dto.UserPlayCount = st.UserPlayCount
+		if st.OnlinePopularity != nil {
+			dto.OnlinePopularity = *st.OnlinePopularity
+		}
+		dto.OnlinePlayCount = st.OnlinePlayCount
+		dto.OnlineListeners = st.OnlineListeners
+		dto.OnlineSource = st.OnlineSource
+		stNat = st.ArtistNationality
+		stAud = st.Audience
+		for _, t := range st.Tags {
+			addTag(t)
+		}
+	}
+	nat, aud := editorial.ResolveEffectiveNationalityAudience(
+		stNat, stAud,
+		tr.ArtistNationality, tr.Audience,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+	)
+	dto.ArtistNationality = nat
+	dto.Audience = aud
 	if an, ok := analysisMap[tr.TrackKey]; ok {
 		dto.BPM = an.BPM
 		dto.VocalStartSec = an.VocalStartSec
 		dto.VocalEndSec = an.VocalEndSec
+		dto.IntroSilenceSec = an.IntroSilenceSec
+		dto.OutroSilenceSec = an.OutroSilenceSec
+		dto.LoudnessDB = an.LoudnessDB
+		dto.PeakDB = an.PeakDB
+		dto.NormGainDB = an.NormGainDB
 		dto.Energy = an.Energy
+		if len(an.AudioFeatures) > 0 {
+			dto.AudioFeatures = an.AudioFeatures
+		}
 		if (dto.Genre == nil || *dto.Genre == "") && an.Genre != "" {
 			g := an.Genre
 			dto.Genre = &g

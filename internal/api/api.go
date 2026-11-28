@@ -186,6 +186,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/index/editorial", s.requireAuth(s.handleIndexEditorial))
 	mux.HandleFunc("/api/v2/artwork/batch", s.requireAuth(s.handleArtworkBatch))
 	mux.HandleFunc("/api/v2/sync/state", s.requireAuth(s.handleSyncState))
+	mux.HandleFunc("/api/v2/sync/protocol", s.requireAuth(s.handleSyncProtocol))
+	mux.HandleFunc("/api/v2/sync/analysis", s.requireAuth(s.handleSyncAnalysis))
+	mux.HandleFunc("/api/v2/sync/radio", s.requireAuth(s.handleRadioSync))
 	mux.HandleFunc("/api/v2/admin/status", s.requireAdmin(s.handleAdminStatus))
 	mux.HandleFunc("/api/v2/admin/scan", s.requireAdmin(s.handleAdminScan))
 	mux.HandleFunc("/api/v2/admin/settings", s.requireAdmin(s.handleAdminSettings))
@@ -378,7 +381,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"playlistCount":   len(pls),
 		"episodeCount":    0,
 		"totalBytes":      totalBytes,
-		"capabilities":    []string{"index-v2", "delta-shards", "party", "shared-state", "artwork-batch"},
+		"capabilities":    []string{"index-v2", "delta-shards", "party", "shared-state", "artwork-batch", "analysis-sync", "radio-sync-v1", "nationality-audience"},
 		"partyPort":       s.cfg.PartyHTTPPort,
 		"partyHTTPSPort":  s.cfg.PartyHTTPSPort,
 		"advertiseHost":   s.cfg.EffectiveAdvertiseHost(),

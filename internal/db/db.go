@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,9 @@ type TrackRecord struct {
 	DiscNumber         *int       `json:"discNumber,omitempty"`
 	Year               *int       `json:"year,omitempty"`
 	Genre              *string    `json:"genre,omitempty"`
+	ArtistNationality  *string    `json:"artistNationality,omitempty"`
+	Audience           []string   `json:"audience,omitempty"`
+	Tags               []string   `json:"tags,omitempty"`
 	Duration           float64    `json:"duration"`
 	SampleRate         *int       `json:"sampleRate,omitempty"`
 	BitDepth           *int       `json:"bitDepth,omitempty"`
@@ -155,18 +159,24 @@ func (p SharedPlaylist) PlayableTrackIDs() []string {
 	return out
 }
 
-// SharedTrackStats mirrors EchoCore TrackStats.
+// SharedTrackStats mirrors EchoCore TrackStats plus ERSP v1 shared radio metadata.
 type SharedTrackStats struct {
-	TrackID          string     `json:"trackID"`
-	UserPlayCount    int        `json:"userPlayCount"`
-	LastPlayedAt     *time.Time `json:"lastPlayedAt,omitempty"`
-	UserRating       *int       `json:"userRating,omitempty"`
-	OnlinePopularity *int       `json:"onlinePopularity,omitempty"`
-	OnlinePlayCount  *int       `json:"onlinePlayCount,omitempty"`
-	OnlineListeners  *int       `json:"onlineListeners,omitempty"`
-	OnlineSource     *string    `json:"onlineSource,omitempty"`
-	OnlineFetchedAt  *time.Time `json:"onlineFetchedAt,omitempty"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
+	TrackID              string     `json:"trackID"`
+	UserPlayCount        int        `json:"userPlayCount"`
+	LastPlayedAt         *time.Time `json:"lastPlayedAt,omitempty"`
+	UserRating           *int       `json:"userRating,omitempty"`
+	RatingUpdatedAt      *time.Time `json:"ratingUpdatedAt,omitempty"`
+	OnlinePopularity     *int       `json:"onlinePopularity,omitempty"`
+	OnlinePlayCount      *int       `json:"onlinePlayCount,omitempty"`
+	OnlineListeners      *int       `json:"onlineListeners,omitempty"`
+	OnlineSource         *string    `json:"onlineSource,omitempty"`
+	OnlineFetchedAt      *time.Time `json:"onlineFetchedAt,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	Tags                 []string   `json:"tags,omitempty"`
+	TagsUpdatedAt        *time.Time `json:"tagsUpdatedAt,omitempty"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 // SharedAlbumRating mirrors EchoCore AlbumUserRating.
@@ -194,44 +204,57 @@ type SharedPodcastFeed struct {
 
 // AlbumEditorial mirrors EchoCore AlbumEditorialInfo.
 type AlbumEditorial struct {
-	AlbumKey         string    `json:"albumKey"`
-	ReleaseDate      *string   `json:"releaseDate,omitempty"`
-	Label            *string   `json:"label,omitempty"`
-	Genres           []string  `json:"genres"`
-	AlbumFans        *int      `json:"albumFans,omitempty"`
-	ArtistFans       *int      `json:"artistFans,omitempty"`
-	ArtistAlbumCount *int      `json:"artistAlbumCount,omitempty"`
-	AlbumSummary     *string   `json:"albumSummary,omitempty"`
-	ArtistSummary    *string   `json:"artistSummary,omitempty"`
-	ArtistImageURL   *string   `json:"artistImageURL,omitempty"`
-	FetchedAt        time.Time `json:"fetchedAt"`
+	AlbumKey             string     `json:"albumKey"`
+	ReleaseDate          *string    `json:"releaseDate,omitempty"`
+	Label                *string    `json:"label,omitempty"`
+	Genres               []string   `json:"genres"`
+	AlbumFans            *int       `json:"albumFans,omitempty"`
+	ArtistFans           *int       `json:"artistFans,omitempty"`
+	ArtistAlbumCount     *int       `json:"artistAlbumCount,omitempty"`
+	AlbumSummary         *string    `json:"albumSummary,omitempty"`
+	ArtistSummary        *string    `json:"artistSummary,omitempty"`
+	ArtistImageURL       *string    `json:"artistImageURL,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	FetchedAt            time.Time  `json:"fetchedAt"`
 }
 
-// ArtistEditorial mirrors EchoCore ArtistEditorialInfo.
+// ArtistEditorial mirrors EchoCore ArtistEditorialInfo plus RadioGC artist knowledge fields.
 type ArtistEditorial struct {
-	ArtistKey  string    `json:"artistKey"`
-	Summary    *string   `json:"summary,omitempty"`
-	Fans       *int      `json:"fans,omitempty"`
-	AlbumCount *int      `json:"albumCount,omitempty"`
-	ImageURL   *string   `json:"imageURL,omitempty"`
-	FetchedAt  time.Time `json:"fetchedAt"`
+	ArtistKey            string     `json:"artistKey"`
+	Summary              *string    `json:"summary,omitempty"`
+	Fans                 *int       `json:"fans,omitempty"`
+	AlbumCount           *int       `json:"albumCount,omitempty"`
+	ImageURL             *string    `json:"imageURL,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	Origin               *string    `json:"origin,omitempty"`
+	FormedYear           *int       `json:"formedYear,omitempty"`
+	VerifiedFacts        []string   `json:"verifiedFacts,omitempty"`
+	FetchedAt            time.Time  `json:"fetchedAt"`
 }
 
-// TrackAnalysis stores optional deep audio DSP telemetry for DJ Mode & smart stacking:
-// BPM, vocal/singing start & end cue points, loudness/peak for live normalization, energy, normalized genre, and smart tags.
+// TrackAnalysis stores deep audio DSP telemetry & audio features shared across Echo Server & RadioGC:
+// BPM, vocal/silence cue points, loudness/peak for live normalization, energy, normalized genre, smart tags, and Spotify-style audio features.
 type TrackAnalysis struct {
-	TrackKey      string    `json:"trackKey"`
-	BPM           float64   `json:"bpm"`
-	VocalStartSec float64   `json:"vocalStartSec"`
-	VocalEndSec   float64   `json:"vocalEndSec"`
-	Energy        float64   `json:"energy"`
-	LoudnessDB    float64   `json:"loudnessDB"`
-	PeakLinear    float64   `json:"peakLinear"`
-	NormGainDB    float64   `json:"normGainDB"`
-	Genre         string    `json:"genre,omitempty"`
-	Tags          []string  `json:"tags"`
-	AnalyzedAt    time.Time `json:"analyzedAt"`
-	Version       int       `json:"version"`
+	TrackKey        string         `json:"trackKey"`
+	BPM             float64        `json:"bpm"`
+	VocalStartSec   float64        `json:"vocalStartSec"`
+	VocalEndSec     float64        `json:"vocalEndSec"`
+	IntroSilenceSec float64        `json:"introSilenceSec,omitempty"`
+	OutroSilenceSec float64        `json:"outroSilenceSec,omitempty"`
+	Energy          float64        `json:"energy"`
+	LoudnessDB      float64        `json:"loudnessDB"`
+	PeakLinear      float64        `json:"peakLinear"`
+	PeakDB          float64        `json:"peakDB,omitempty"`
+	NormGainDB      float64        `json:"normGainDB"`
+	Genre           string         `json:"genre,omitempty"`
+	Tags            []string       `json:"tags"`
+	AudioFeatures   map[string]any `json:"audioFeatures,omitempty"`
+	AnalyzedAt      time.Time      `json:"analyzedAt"`
+	Version         int            `json:"version"`
 }
 
 type Store struct {
@@ -357,12 +380,16 @@ func (s *Store) migrate() error {
 		bpm REAL NOT NULL DEFAULT 0,
 		vocal_start_sec REAL NOT NULL DEFAULT 0,
 		vocal_end_sec REAL NOT NULL DEFAULT 0,
+		intro_silence_sec REAL NOT NULL DEFAULT 0,
+		outro_silence_sec REAL NOT NULL DEFAULT 0,
 		energy REAL NOT NULL DEFAULT 0,
 		loudness_db REAL NOT NULL DEFAULT 0,
 		peak_linear REAL NOT NULL DEFAULT 0,
+		peak_db REAL NOT NULL DEFAULT 0,
 		norm_gain_db REAL NOT NULL DEFAULT 0,
 		genre TEXT NOT NULL DEFAULT '',
 		tags_json TEXT NOT NULL DEFAULT '[]',
+		audio_features_json TEXT NOT NULL DEFAULT '{}',
 		analyzed_at INTEGER NOT NULL,
 		version INTEGER NOT NULL DEFAULT 1
 	);
@@ -381,6 +408,10 @@ func (s *Store) migrate() error {
 		`ALTER TABLE track_analysis ADD COLUMN loudness_db REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE track_analysis ADD COLUMN peak_linear REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE track_analysis ADD COLUMN norm_gain_db REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE track_analysis ADD COLUMN intro_silence_sec REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE track_analysis ADD COLUMN outro_silence_sec REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE track_analysis ADD COLUMN peak_db REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE track_analysis ADD COLUMN audio_features_json TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		_, _ = s.sql.Exec(stmt)
 	}
@@ -1079,6 +1110,16 @@ func (s *Store) ListTrackStats() ([]SharedTrackStats, error) {
 	return out, nil
 }
 
+func timeAfterPtr(a, b *time.Time) bool {
+	if a == nil || a.IsZero() {
+		return false
+	}
+	if b == nil || b.IsZero() {
+		return true
+	}
+	return a.After(*b)
+}
+
 func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1092,15 +1133,73 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 		}
 	}()
 	for _, item := range incoming {
+		if strings.TrimSpace(item.TrackID) == "" {
+			continue
+		}
 		var existingRaw string
 		if scanErr := tx.QueryRow(`SELECT json FROM track_stats WHERE track_id = ?`, item.TrackID).Scan(&existingRaw); scanErr == nil {
 			var cur SharedTrackStats
 			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
+				// Play count: monotonic max so plays from neither server are lost
 				if cur.UserPlayCount > item.UserPlayCount {
 					item.UserPlayCount = cur.UserPlayCount
 				}
-				if !cur.UpdatedAt.IsZero() && item.UpdatedAt.Before(cur.UpdatedAt) {
+				// LastPlayedAt: keep most recent timestamp
+				if timeAfterPtr(cur.LastPlayedAt, item.LastPlayedAt) {
+					item.LastPlayedAt = cur.LastPlayedAt
+				}
+				// UserRating: LWW by RatingUpdatedAt (fallback to UpdatedAt)
+				curRateTS := cur.RatingUpdatedAt
+				if curRateTS == nil && !cur.UpdatedAt.IsZero() && cur.UserRating != nil {
+					t := cur.UpdatedAt
+					curRateTS = &t
+				}
+				inRateTS := item.RatingUpdatedAt
+				if inRateTS == nil && !item.UpdatedAt.IsZero() && item.UserRating != nil {
+					t := item.UpdatedAt
+					inRateTS = &t
+				}
+				if item.UserRating == nil && cur.UserRating != nil && (inRateTS == nil || timeAfterPtr(curRateTS, inRateTS)) {
 					item.UserRating = cur.UserRating
+					item.RatingUpdatedAt = curRateTS
+				} else if timeAfterPtr(curRateTS, inRateTS) {
+					item.UserRating = cur.UserRating
+					item.RatingUpdatedAt = curRateTS
+				}
+				// Online popularity metrics: preserve if incoming omitted them or is older
+				if item.OnlinePopularity == nil && cur.OnlinePopularity != nil {
+					item.OnlinePopularity = cur.OnlinePopularity
+					item.OnlinePlayCount = cur.OnlinePlayCount
+					item.OnlineListeners = cur.OnlineListeners
+					item.OnlineSource = cur.OnlineSource
+					item.OnlineFetchedAt = cur.OnlineFetchedAt
+				}
+				// ArtistNationality & Audience: LWW by NationalityUpdatedAt, preserving non-empty
+				if timeAfterPtr(cur.NationalityUpdatedAt, item.NationalityUpdatedAt) {
+					item.ArtistNationality = cur.ArtistNationality
+					item.Audience = cur.Audience
+					item.NationalityUpdatedAt = cur.NationalityUpdatedAt
+				} else if item.NationalityUpdatedAt == nil && cur.NationalityUpdatedAt != nil {
+					item.ArtistNationality = cur.ArtistNationality
+					item.Audience = cur.Audience
+					item.NationalityUpdatedAt = cur.NationalityUpdatedAt
+				} else {
+					if (item.ArtistNationality == nil || strings.TrimSpace(*item.ArtistNationality) == "") && cur.ArtistNationality != nil {
+						item.ArtistNationality = cur.ArtistNationality
+					}
+					if len(item.Audience) == 0 && len(cur.Audience) > 0 {
+						item.Audience = cur.Audience
+					}
+				}
+				// Tags: LWW by TagsUpdatedAt, preserving non-empty
+				if timeAfterPtr(cur.TagsUpdatedAt, item.TagsUpdatedAt) {
+					item.Tags = cur.Tags
+					item.TagsUpdatedAt = cur.TagsUpdatedAt
+				} else if len(item.Tags) == 0 && len(cur.Tags) > 0 && item.TagsUpdatedAt == nil {
+					item.Tags = cur.Tags
+					item.TagsUpdatedAt = cur.TagsUpdatedAt
+				}
+				if !cur.UpdatedAt.IsZero() && item.UpdatedAt.Before(cur.UpdatedAt) {
 					item.UpdatedAt = cur.UpdatedAt
 				}
 			}
@@ -1280,11 +1379,82 @@ func (s *Store) MergeAlbumEditorial(incoming []AlbumEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
+		key := strings.ToLower(strings.TrimSpace(item.AlbumKey))
+		if key == "" {
+			continue
+		}
+		item.AlbumKey = key
+		var existingRaw string
 		var existingFetched int64
-		if scanErr := tx.QueryRow(`SELECT fetched_at FROM album_editorial WHERE album_key = ?`, item.AlbumKey).Scan(&existingFetched); scanErr == nil {
-			if item.FetchedAt.Unix() < existingFetched {
-				continue
+		if scanErr := tx.QueryRow(`SELECT fetched_at, json FROM album_editorial WHERE album_key = ?`, key).Scan(&existingFetched, &existingRaw); scanErr == nil {
+			var cur AlbumEditorial
+			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
+				incomingNewer := item.FetchedAt.Unix() >= existingFetched
+				if !incomingNewer {
+					// Keep existing core fields but still merge newer nationality/audience or missing fields
+					merged := cur
+					if timeAfterPtr(item.NationalityUpdatedAt, cur.NationalityUpdatedAt) {
+						merged.ArtistNationality = item.ArtistNationality
+						merged.Audience = item.Audience
+						merged.NationalityUpdatedAt = item.NationalityUpdatedAt
+					} else {
+						if (merged.ArtistNationality == nil || *merged.ArtistNationality == "") && item.ArtistNationality != nil {
+							merged.ArtistNationality = item.ArtistNationality
+						}
+						if len(merged.Audience) == 0 && len(item.Audience) > 0 {
+							merged.Audience = item.Audience
+						}
+					}
+					if merged.Label == nil && item.Label != nil {
+						merged.Label = item.Label
+					}
+					if merged.ReleaseDate == nil && item.ReleaseDate != nil {
+						merged.ReleaseDate = item.ReleaseDate
+					}
+					if merged.AlbumSummary == nil && item.AlbumSummary != nil {
+						merged.AlbumSummary = item.AlbumSummary
+					}
+					item = merged
+				} else {
+					// Preserve manual nationality/audience if existing edit is newer
+					if timeAfterPtr(cur.NationalityUpdatedAt, item.NationalityUpdatedAt) {
+						item.ArtistNationality = cur.ArtistNationality
+						item.Audience = cur.Audience
+						item.NationalityUpdatedAt = cur.NationalityUpdatedAt
+					} else {
+						if (item.ArtistNationality == nil || *item.ArtistNationality == "") && cur.ArtistNationality != nil {
+							item.ArtistNationality = cur.ArtistNationality
+						}
+						if len(item.Audience) == 0 && len(cur.Audience) > 0 {
+							item.Audience = cur.Audience
+						}
+					}
+					if item.AlbumSummary == nil && cur.AlbumSummary != nil {
+						item.AlbumSummary = cur.AlbumSummary
+					}
+					if item.ArtistSummary == nil && cur.ArtistSummary != nil {
+						item.ArtistSummary = cur.ArtistSummary
+					}
+					if item.ArtistImageURL == nil && cur.ArtistImageURL != nil {
+						item.ArtistImageURL = cur.ArtistImageURL
+					}
+					if item.Label == nil && cur.Label != nil {
+						item.Label = cur.Label
+					}
+					if item.ReleaseDate == nil && cur.ReleaseDate != nil {
+						item.ReleaseDate = cur.ReleaseDate
+					}
+					if len(item.Genres) == 0 && len(cur.Genres) > 0 {
+						item.Genres = cur.Genres
+					}
+				}
 			}
+		}
+		if item.FetchedAt.IsZero() {
+			item.FetchedAt = time.Now().UTC()
+		}
+		if item.Genres == nil {
+			item.Genres = []string{}
 		}
 		raw, _ := json.Marshal(item)
 		_, err = tx.Exec(`
@@ -1333,11 +1503,86 @@ func (s *Store) MergeArtistEditorial(incoming []ArtistEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
+		key := strings.ToLower(strings.TrimSpace(item.ArtistKey))
+		if key == "" {
+			continue
+		}
+		item.ArtistKey = key
+		var existingRaw string
 		var existingFetched int64
-		if scanErr := tx.QueryRow(`SELECT fetched_at FROM artist_editorial WHERE artist_key = ?`, item.ArtistKey).Scan(&existingFetched); scanErr == nil {
-			if item.FetchedAt.Unix() < existingFetched {
-				continue
+		if scanErr := tx.QueryRow(`SELECT fetched_at, json FROM artist_editorial WHERE artist_key = ?`, key).Scan(&existingFetched, &existingRaw); scanErr == nil {
+			var cur ArtistEditorial
+			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
+				incomingNewer := item.FetchedAt.Unix() >= existingFetched
+				if !incomingNewer {
+					merged := cur
+					if timeAfterPtr(item.NationalityUpdatedAt, cur.NationalityUpdatedAt) {
+						merged.ArtistNationality = item.ArtistNationality
+						merged.Audience = item.Audience
+						merged.NationalityUpdatedAt = item.NationalityUpdatedAt
+					} else {
+						if (merged.ArtistNationality == nil || *merged.ArtistNationality == "") && item.ArtistNationality != nil {
+							merged.ArtistNationality = item.ArtistNationality
+						}
+						if len(merged.Audience) == 0 && len(item.Audience) > 0 {
+							merged.Audience = item.Audience
+						}
+					}
+					if merged.Origin == nil && item.Origin != nil {
+						merged.Origin = item.Origin
+					}
+					if merged.FormedYear == nil && item.FormedYear != nil {
+						merged.FormedYear = item.FormedYear
+					}
+					if len(merged.VerifiedFacts) == 0 && len(item.VerifiedFacts) > 0 {
+						merged.VerifiedFacts = item.VerifiedFacts
+					}
+					if merged.Summary == nil && item.Summary != nil {
+						merged.Summary = item.Summary
+					}
+					if merged.ImageURL == nil && item.ImageURL != nil {
+						merged.ImageURL = item.ImageURL
+					}
+					item = merged
+				} else {
+					if timeAfterPtr(cur.NationalityUpdatedAt, item.NationalityUpdatedAt) {
+						item.ArtistNationality = cur.ArtistNationality
+						item.Audience = cur.Audience
+						item.NationalityUpdatedAt = cur.NationalityUpdatedAt
+					} else {
+						if (item.ArtistNationality == nil || *item.ArtistNationality == "") && cur.ArtistNationality != nil {
+							item.ArtistNationality = cur.ArtistNationality
+						}
+						if len(item.Audience) == 0 && len(cur.Audience) > 0 {
+							item.Audience = cur.Audience
+						}
+					}
+					if item.Summary == nil && cur.Summary != nil {
+						item.Summary = cur.Summary
+					}
+					if item.ImageURL == nil && cur.ImageURL != nil {
+						item.ImageURL = cur.ImageURL
+					}
+					if item.Fans == nil && cur.Fans != nil {
+						item.Fans = cur.Fans
+					}
+					if item.AlbumCount == nil && cur.AlbumCount != nil {
+						item.AlbumCount = cur.AlbumCount
+					}
+					if item.Origin == nil && cur.Origin != nil {
+						item.Origin = cur.Origin
+					}
+					if item.FormedYear == nil && cur.FormedYear != nil {
+						item.FormedYear = cur.FormedYear
+					}
+					if len(item.VerifiedFacts) == 0 && len(cur.VerifiedFacts) > 0 {
+						item.VerifiedFacts = cur.VerifiedFacts
+					}
+				}
 			}
+		}
+		if item.FetchedAt.IsZero() {
+			item.FetchedAt = time.Now().UTC()
 		}
 		raw, _ := json.Marshal(item)
 		_, err = tx.Exec(`
@@ -1570,9 +1815,7 @@ func (s *Store) RecordTrackDeltaUpdates(updated []TrackRecord, maxDeltaRevs int)
 	return revisions, dirtyShards, nil
 }
 
-func (s *Store) UpsertTrackAnalysis(a TrackAnalysis) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func normalizeTrackAnalysis(a *TrackAnalysis) {
 	if a.Tags == nil {
 		a.Tags = []string{}
 	}
@@ -1582,49 +1825,279 @@ func (s *Store) UpsertTrackAnalysis(a TrackAnalysis) error {
 	if a.Version <= 0 {
 		a.Version = 1
 	}
+	// Derive PeakDB <-> PeakLinear so both Echo Server and RadioGC units stay in sync
+	if a.PeakLinear > 0 && a.PeakDB == 0 {
+		a.PeakDB = math.Round(20.0*math.Log10(a.PeakLinear)*100) / 100
+	} else if a.PeakDB < 0 && a.PeakLinear == 0 {
+		a.PeakLinear = math.Round(math.Pow(10.0, a.PeakDB/20.0)*10000) / 10000
+	}
+	// Mirror vocal start <-> intro silence when one is missing
+	if a.IntroSilenceSec == 0 && a.VocalStartSec > 0 {
+		a.IntroSilenceSec = a.VocalStartSec
+	} else if a.VocalStartSec == 0 && a.IntroSilenceSec > 0 {
+		a.VocalStartSec = a.IntroSilenceSec
+	}
+}
+
+func (s *Store) UpsertTrackAnalysis(a TrackAnalysis) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	normalizeTrackAnalysis(&a)
 	tagsRaw, _ := json.Marshal(a.Tags)
+	afRaw := "{}"
+	if len(a.AudioFeatures) > 0 {
+		if b, err := json.Marshal(a.AudioFeatures); err == nil {
+			afRaw = string(b)
+		}
+	}
 	_, err := s.sql.Exec(`
-		INSERT INTO track_analysis (track_key, bpm, vocal_start_sec, vocal_end_sec, energy, loudness_db, peak_linear, norm_gain_db, genre, tags_json, analyzed_at, version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO track_analysis (
+			track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+			energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(track_key) DO UPDATE SET
 			bpm=excluded.bpm,
 			vocal_start_sec=excluded.vocal_start_sec,
 			vocal_end_sec=excluded.vocal_end_sec,
+			intro_silence_sec=excluded.intro_silence_sec,
+			outro_silence_sec=excluded.outro_silence_sec,
 			energy=excluded.energy,
 			loudness_db=excluded.loudness_db,
 			peak_linear=excluded.peak_linear,
+			peak_db=excluded.peak_db,
 			norm_gain_db=excluded.norm_gain_db,
 			genre=excluded.genre,
 			tags_json=excluded.tags_json,
+			audio_features_json=excluded.audio_features_json,
 			analyzed_at=excluded.analyzed_at,
 			version=excluded.version
-	`, a.TrackKey, a.BPM, a.VocalStartSec, a.VocalEndSec, a.Energy, a.LoudnessDB, a.PeakLinear, a.NormGainDB, a.Genre, string(tagsRaw), a.AnalyzedAt.Unix(), a.Version)
+	`, a.TrackKey, a.BPM, a.VocalStartSec, a.VocalEndSec, a.IntroSilenceSec, a.OutroSilenceSec,
+		a.Energy, a.LoudnessDB, a.PeakLinear, a.PeakDB, a.NormGainDB, a.Genre, string(tagsRaw), afRaw, a.AnalyzedAt.Unix(), a.Version)
 	return err
+}
+
+// MergeTrackAnalysis merges incoming TrackAnalysis rows (e.g. from RadioGC ERSP v1 sync)
+// without overwriting existing non-zero DSP fields with zeroes, while merging audioFeatures maps.
+func (s *Store) MergeTrackAnalysis(incoming []TrackAnalysis) (int, error) {
+	if len(incoming) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	mergedCount := 0
+	for _, in := range incoming {
+		in.TrackKey = strings.TrimSpace(in.TrackKey)
+		if in.TrackKey == "" {
+			continue
+		}
+		normalizeTrackAnalysis(&in)
+
+		var cur TrackAnalysis
+		var tagsRaw, afRaw string
+		var ts int64
+		scanErr := tx.QueryRow(`
+			SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+			       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+			FROM track_analysis WHERE track_key=?`, in.TrackKey).
+			Scan(&cur.TrackKey, &cur.BPM, &cur.VocalStartSec, &cur.VocalEndSec, &cur.IntroSilenceSec, &cur.OutroSilenceSec,
+				&cur.Energy, &cur.LoudnessDB, &cur.PeakLinear, &cur.PeakDB, &cur.NormGainDB, &cur.Genre, &tagsRaw, &afRaw, &ts, &cur.Version)
+
+		out := in
+		if scanErr == nil {
+			_ = json.Unmarshal([]byte(tagsRaw), &cur.Tags)
+			_ = json.Unmarshal([]byte(afRaw), &cur.AudioFeatures)
+			cur.AnalyzedAt = time.Unix(ts, 0).UTC()
+			normalizeTrackAnalysis(&cur)
+
+			incomingNewer := !in.AnalyzedAt.Before(cur.AnalyzedAt)
+			if incomingNewer {
+				if out.BPM == 0 {
+					out.BPM = cur.BPM
+				}
+				if out.VocalStartSec == 0 {
+					out.VocalStartSec = cur.VocalStartSec
+				}
+				if out.VocalEndSec == 0 {
+					out.VocalEndSec = cur.VocalEndSec
+				}
+				if out.IntroSilenceSec == 0 {
+					out.IntroSilenceSec = cur.IntroSilenceSec
+				}
+				if out.OutroSilenceSec == 0 {
+					out.OutroSilenceSec = cur.OutroSilenceSec
+				}
+				if out.Energy == 0 {
+					out.Energy = cur.Energy
+				}
+				if out.LoudnessDB == 0 {
+					out.LoudnessDB = cur.LoudnessDB
+				}
+				if out.PeakLinear == 0 {
+					out.PeakLinear = cur.PeakLinear
+				}
+				if out.PeakDB == 0 {
+					out.PeakDB = cur.PeakDB
+				}
+				if out.NormGainDB == 0 {
+					out.NormGainDB = cur.NormGainDB
+				}
+				if out.Genre == "" {
+					out.Genre = cur.Genre
+				}
+				if len(out.Tags) == 0 {
+					out.Tags = cur.Tags
+				}
+				if cur.Version > out.Version {
+					out.Version = cur.Version
+				}
+				// Merge audio features maps (incoming overwrites same keys, existing extra keys preserved)
+				if len(cur.AudioFeatures) > 0 {
+					mergedAF := make(map[string]any, len(cur.AudioFeatures)+len(out.AudioFeatures))
+					for k, v := range cur.AudioFeatures {
+						mergedAF[k] = v
+					}
+					for k, v := range out.AudioFeatures {
+						mergedAF[k] = v
+					}
+					out.AudioFeatures = mergedAF
+				}
+			} else {
+				// Keep existing as primary, backfill any missing fields from incoming
+				out = cur
+				if out.BPM == 0 && in.BPM > 0 {
+					out.BPM = in.BPM
+				}
+				if out.VocalStartSec == 0 && in.VocalStartSec > 0 {
+					out.VocalStartSec = in.VocalStartSec
+				}
+				if out.VocalEndSec == 0 && in.VocalEndSec > 0 {
+					out.VocalEndSec = in.VocalEndSec
+				}
+				if out.IntroSilenceSec == 0 && in.IntroSilenceSec > 0 {
+					out.IntroSilenceSec = in.IntroSilenceSec
+				}
+				if out.OutroSilenceSec == 0 && in.OutroSilenceSec > 0 {
+					out.OutroSilenceSec = in.OutroSilenceSec
+				}
+				if out.Energy == 0 && in.Energy > 0 {
+					out.Energy = in.Energy
+				}
+				if out.LoudnessDB == 0 && in.LoudnessDB != 0 {
+					out.LoudnessDB = in.LoudnessDB
+				}
+				if out.PeakLinear == 0 && in.PeakLinear > 0 {
+					out.PeakLinear = in.PeakLinear
+				}
+				if out.PeakDB == 0 && in.PeakDB != 0 {
+					out.PeakDB = in.PeakDB
+				}
+				if out.NormGainDB == 0 && in.NormGainDB != 0 {
+					out.NormGainDB = in.NormGainDB
+				}
+				if out.Genre == "" && in.Genre != "" {
+					out.Genre = in.Genre
+				}
+				if len(out.Tags) == 0 && len(in.Tags) > 0 {
+					out.Tags = in.Tags
+				}
+				if len(in.AudioFeatures) > 0 {
+					mergedAF := make(map[string]any, len(out.AudioFeatures)+len(in.AudioFeatures))
+					for k, v := range in.AudioFeatures {
+						mergedAF[k] = v
+					}
+					for k, v := range out.AudioFeatures {
+						mergedAF[k] = v
+					}
+					out.AudioFeatures = mergedAF
+				}
+			}
+		}
+
+		normalizeTrackAnalysis(&out)
+		outTagsRaw, _ := json.Marshal(out.Tags)
+		outAFRaw := "{}"
+		if len(out.AudioFeatures) > 0 {
+			if b, mErr := json.Marshal(out.AudioFeatures); mErr == nil {
+				outAFRaw = string(b)
+			}
+		}
+		_, err = tx.Exec(`
+			INSERT INTO track_analysis (
+				track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+				energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(track_key) DO UPDATE SET
+				bpm=excluded.bpm,
+				vocal_start_sec=excluded.vocal_start_sec,
+				vocal_end_sec=excluded.vocal_end_sec,
+				intro_silence_sec=excluded.intro_silence_sec,
+				outro_silence_sec=excluded.outro_silence_sec,
+				energy=excluded.energy,
+				loudness_db=excluded.loudness_db,
+				peak_linear=excluded.peak_linear,
+				peak_db=excluded.peak_db,
+				norm_gain_db=excluded.norm_gain_db,
+				genre=excluded.genre,
+				tags_json=excluded.tags_json,
+				audio_features_json=excluded.audio_features_json,
+				analyzed_at=excluded.analyzed_at,
+				version=excluded.version
+		`, out.TrackKey, out.BPM, out.VocalStartSec, out.VocalEndSec, out.IntroSilenceSec, out.OutroSilenceSec,
+			out.Energy, out.LoudnessDB, out.PeakLinear, out.PeakDB, out.NormGainDB, out.Genre, string(outTagsRaw), outAFRaw, out.AnalyzedAt.Unix(), out.Version)
+		if err != nil {
+			return 0, err
+		}
+		mergedCount++
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return mergedCount, nil
 }
 
 func (s *Store) GetTrackAnalysis(trackKey string) (TrackAnalysis, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var a TrackAnalysis
-	var tagsRaw string
+	var tagsRaw, afRaw string
 	var ts int64
-	err := s.sql.QueryRow(`SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, energy, loudness_db, peak_linear, norm_gain_db, genre, tags_json, analyzed_at, version FROM track_analysis WHERE track_key=?`, trackKey).
-		Scan(&a.TrackKey, &a.BPM, &a.VocalStartSec, &a.VocalEndSec, &a.Energy, &a.LoudnessDB, &a.PeakLinear, &a.NormGainDB, &a.Genre, &tagsRaw, &ts, &a.Version)
+	err := s.sql.QueryRow(`
+		SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+		       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+		FROM track_analysis WHERE track_key=?`, trackKey).
+		Scan(&a.TrackKey, &a.BPM, &a.VocalStartSec, &a.VocalEndSec, &a.IntroSilenceSec, &a.OutroSilenceSec,
+			&a.Energy, &a.LoudnessDB, &a.PeakLinear, &a.PeakDB, &a.NormGainDB, &a.Genre, &tagsRaw, &afRaw, &ts, &a.Version)
 	if err != nil {
 		return TrackAnalysis{}, false
 	}
 	_ = json.Unmarshal([]byte(tagsRaw), &a.Tags)
-	if a.Tags == nil {
-		a.Tags = []string{}
+	if strings.TrimSpace(afRaw) != "" && afRaw != "{}" {
+		_ = json.Unmarshal([]byte(afRaw), &a.AudioFeatures)
 	}
 	a.AnalyzedAt = time.Unix(ts, 0).UTC()
+	normalizeTrackAnalysis(&a)
 	return a, true
 }
 
 func (s *Store) ListTrackAnalysisMap() (map[string]TrackAnalysis, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, energy, loudness_db, peak_linear, norm_gain_db, genre, tags_json, analyzed_at, version FROM track_analysis`)
+	rows, err := s.sql.Query(`
+		SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+		       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+		FROM track_analysis`)
 	if err != nil {
 		return nil, err
 	}
@@ -1632,17 +2105,60 @@ func (s *Store) ListTrackAnalysisMap() (map[string]TrackAnalysis, error) {
 	out := make(map[string]TrackAnalysis)
 	for rows.Next() {
 		var a TrackAnalysis
-		var tagsRaw string
+		var tagsRaw, afRaw string
 		var ts int64
-		if err := rows.Scan(&a.TrackKey, &a.BPM, &a.VocalStartSec, &a.VocalEndSec, &a.Energy, &a.LoudnessDB, &a.PeakLinear, &a.NormGainDB, &a.Genre, &tagsRaw, &ts, &a.Version); err != nil {
+		if err := rows.Scan(&a.TrackKey, &a.BPM, &a.VocalStartSec, &a.VocalEndSec, &a.IntroSilenceSec, &a.OutroSilenceSec,
+			&a.Energy, &a.LoudnessDB, &a.PeakLinear, &a.PeakDB, &a.NormGainDB, &a.Genre, &tagsRaw, &afRaw, &ts, &a.Version); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tagsRaw), &a.Tags)
-		if a.Tags == nil {
-			a.Tags = []string{}
+		if strings.TrimSpace(afRaw) != "" && afRaw != "{}" {
+			_ = json.Unmarshal([]byte(afRaw), &a.AudioFeatures)
 		}
 		a.AnalyzedAt = time.Unix(ts, 0).UTC()
+		normalizeTrackAnalysis(&a)
 		out[a.TrackKey] = a
+	}
+	return out, nil
+}
+
+// ListTrackAnalysis returns TrackAnalysis records optionally filtered by analyzed_at >= sinceUnix.
+func (s *Store) ListTrackAnalysis(sinceUnix int64) ([]TrackAnalysis, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var rows *sql.Rows
+	var err error
+	if sinceUnix > 0 {
+		rows, err = s.sql.Query(`
+			SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+			       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+			FROM track_analysis WHERE analyzed_at >= ?`, sinceUnix)
+	} else {
+		rows, err = s.sql.Query(`
+			SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
+			       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
+			FROM track_analysis`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TrackAnalysis, 0)
+	for rows.Next() {
+		var a TrackAnalysis
+		var tagsRaw, afRaw string
+		var ts int64
+		if err := rows.Scan(&a.TrackKey, &a.BPM, &a.VocalStartSec, &a.VocalEndSec, &a.IntroSilenceSec, &a.OutroSilenceSec,
+			&a.Energy, &a.LoudnessDB, &a.PeakLinear, &a.PeakDB, &a.NormGainDB, &a.Genre, &tagsRaw, &afRaw, &ts, &a.Version); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tagsRaw), &a.Tags)
+		if strings.TrimSpace(afRaw) != "" && afRaw != "{}" {
+			_ = json.Unmarshal([]byte(afRaw), &a.AudioFeatures)
+		}
+		a.AnalyzedAt = time.Unix(ts, 0).UTC()
+		normalizeTrackAnalysis(&a)
+		out = append(out, a)
 	}
 	return out, nil
 }

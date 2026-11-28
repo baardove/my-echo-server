@@ -618,29 +618,47 @@ func (f *Fetcher) fetchAlbumAndArtistWithCover(ctx context.Context, albumKey, ar
 	if genres == nil {
 		genres = []string{}
 	}
+	summaryText := ""
+	if artSummary != nil {
+		summaryText = *artSummary
+	}
+	var natPtr *string
+	var audList []string
+	if !various && summaryText != "" {
+		natStr, aud := InferNationalityAndAudience(summaryText, dz.artistFans)
+		if natStr != "" {
+			n := natStr
+			natPtr = &n
+		}
+		audList = aud
+	}
 	alb := db.AlbumEditorial{
-		AlbumKey:         strings.ToLower(albumKey),
-		ReleaseDate:      dz.releaseDate,
-		Label:            dz.label,
-		Genres:           genres,
-		AlbumFans:        dz.albumFans,
-		ArtistFans:       dz.artistFans,
-		ArtistAlbumCount: dz.artistAlbumCount,
-		AlbumSummary:     albSummary,
-		ArtistSummary:    artSummary,
-		ArtistImageURL:   dz.artistImageURL,
-		FetchedAt:        now,
+		AlbumKey:          strings.ToLower(albumKey),
+		ReleaseDate:       dz.releaseDate,
+		Label:             dz.label,
+		Genres:            genres,
+		AlbumFans:         dz.albumFans,
+		ArtistFans:        dz.artistFans,
+		ArtistAlbumCount:  dz.artistAlbumCount,
+		AlbumSummary:      albSummary,
+		ArtistSummary:     artSummary,
+		ArtistImageURL:    dz.artistImageURL,
+		ArtistNationality: natPtr,
+		Audience:          audList,
+		FetchedAt:         now,
 	}
 
 	var artPtr *db.ArtistEditorial
 	if !various && cleanArtist != "" {
 		artPtr = &db.ArtistEditorial{
-			ArtistKey:  strings.ToLower(cleanArtist),
-			Summary:    artSummary,
-			Fans:       dz.artistFans,
-			AlbumCount: dz.artistAlbumCount,
-			ImageURL:   dz.artistImageURL,
-			FetchedAt:  now,
+			ArtistKey:         strings.ToLower(cleanArtist),
+			Summary:           artSummary,
+			Fans:              dz.artistFans,
+			AlbumCount:        dz.artistAlbumCount,
+			ImageURL:          dz.artistImageURL,
+			ArtistNationality: natPtr,
+			Audience:          audList,
+			FetchedAt:         now,
 		}
 	}
 	coverURL := ""
@@ -673,13 +691,29 @@ func (f *Fetcher) FetchArtistOnly(ctx context.Context, artistKey, artistName str
 	}()
 	wg.Wait()
 
+	summaryText := ""
+	if summary != nil {
+		summaryText = *summary
+	}
+	var natPtr *string
+	var audList []string
+	if summaryText != "" {
+		natStr, aud := InferNationalityAndAudience(summaryText, fans)
+		if natStr != "" {
+			n := natStr
+			natPtr = &n
+		}
+		audList = aud
+	}
 	return db.ArtistEditorial{
-		ArtistKey:  strings.ToLower(artistKey),
-		Summary:    summary,
-		Fans:       fans,
-		AlbumCount: albCount,
-		ImageURL:   imgURL,
-		FetchedAt:  time.Now().UTC(),
+		ArtistKey:         strings.ToLower(artistKey),
+		Summary:           summary,
+		Fans:              fans,
+		AlbumCount:        albCount,
+		ImageURL:          imgURL,
+		ArtistNationality: natPtr,
+		Audience:          audList,
+		FetchedAt:         time.Now().UTC(),
 	}
 }
 
