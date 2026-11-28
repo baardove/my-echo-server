@@ -70,6 +70,7 @@ type ParsedMeta struct {
 	DiscNumber         *int
 	Year               *int
 	Genre              *string
+	Tags               []string
 	Duration           float64
 	SampleRate         *int
 	BitDepth           *int
@@ -99,6 +100,7 @@ func ParseAudioFile(ctx context.Context, fullPath, format string) ParsedMeta {
 	if m.Title == "" || m.Artist == "" || m.Duration <= 0 || format == "m4a" || format == "alac" || format == "aiff" || format == "opus" || format == "wma" {
 		mergeFFProbe(ctx, fullPath, &m)
 	}
+	sanitizeParsedMeta(&m)
 	return m
 }
 
@@ -209,7 +211,7 @@ func parseVorbisComments(data []byte, m *ParsedMeta) {
 			continue
 		}
 		k := strings.ToUpper(strings.TrimSpace(kv[:eq]))
-		v := strings.TrimSpace(kv[eq+1:])
+		v := sanitizeTextValue(kv[eq+1:])
 		if v == "" {
 			continue
 		}
@@ -249,10 +251,7 @@ func parseVorbisComments(data []byte, m *ParsedMeta) {
 				}
 			}
 		case "GENRE":
-			if m.Genre == nil {
-				g := v
-				m.Genre = &g
-			}
+			applyParsedGenres(m, []string{v})
 		case "METADATA_BLOCK_PICTURE":
 			if raw, err := base64.StdEncoding.DecodeString(v); err == nil {
 				if picType, picData, ok := parseFLACPictureBlock(raw); ok {
@@ -425,8 +424,8 @@ func parseID3v2(data []byte, version byte, m *ParsedMeta) {
 				m.Year = &y
 			}
 		case "TCON", "TCO":
-			if v := cleanID3Genre(decodeID3Text(payload)); v != "" {
-				m.Genre = &v
+			if vals := decodeID3TextValues(payload); len(vals) > 0 {
+				applyParsedGenres(m, vals)
 			}
 		case "APIC":
 			if picType, img, ok := parseAPIC(payload); ok {
@@ -451,44 +450,80 @@ func parseID3v2(data []byte, version byte, m *ParsedMeta) {
 }
 
 func decodeID3Text(payload []byte) string {
-	if len(payload) < 2 {
+	vals := decodeID3TextValues(payload)
+	if len(vals) == 0 {
 		return ""
+	}
+	return strings.Join(vals, "; ")
+}
+
+// decodeID3TextValues decodes ID3v2 text frames into NUL-free multi-value strings.
+// ID3v2.4 uses NUL (\x00 / 0x0000) to separate multiple values in a single text frame.
+func decodeID3TextValues(payload []byte) []string {
+	if len(payload) < 2 {
+		return nil
 	}
 	enc := payload[0]
 	raw := payload[1:]
+	var out []string
 	switch enc {
 	case 0: // ISO-8859-1
-		raw = bytes.TrimRight(raw, "\x00")
-		runes := make([]rune, len(raw))
-		for i, b := range raw {
-			runes[i] = rune(b)
+		for _, seg := range bytes.Split(raw, []byte{0}) {
+			if len(seg) == 0 {
+				continue
+			}
+			runes := make([]rune, len(seg))
+			for i, b := range seg {
+				runes[i] = rune(b)
+			}
+			if s := strings.TrimSpace(strings.ReplaceAll(string(runes), "\x00", "")); s != "" {
+				out = append(out, s)
+			}
 		}
-		return strings.TrimSpace(string(runes))
 	case 1, 2: // UTF-16 with BOM (1) or UTF-16BE (2)
-		return strings.TrimSpace(decodeUTF16(raw, enc == 2))
-	case 3: // UTF-8
-		return strings.TrimSpace(string(bytes.TrimRight(raw, "\x00")))
-	default:
-		return strings.TrimSpace(string(bytes.TrimRight(raw, "\x00")))
+		out = decodeUTF16Values(raw, enc == 2)
+	default: // 3 = UTF-8 or unknown
+		for _, seg := range bytes.Split(raw, []byte{0}) {
+			if s := strings.TrimSpace(strings.ReplaceAll(string(seg), "\x00", "")); s != "" {
+				out = append(out, s)
+			}
+		}
 	}
+	return out
 }
 
 func decodeUTF16(b []byte, forceBE bool) string {
+	vals := decodeUTF16Values(b, forceBE)
+	return strings.Join(vals, "; ")
+}
+
+func decodeUTF16Values(b []byte, forceBE bool) []string {
 	if len(b) < 2 {
-		return ""
+		return nil
 	}
 	bigEndian := forceBE
-	if !forceBE && len(b) >= 2 {
-		if b[0] == 0xFE && b[1] == 0xFF {
-			bigEndian = true
-			b = b[2:]
-		} else if b[0] == 0xFF && b[1] == 0xFE {
-			bigEndian = false
-			b = b[2:]
+	var out []string
+	var cur []uint16
+	flush := func() {
+		if len(cur) == 0 {
+			return
 		}
+		if s := strings.TrimSpace(strings.ReplaceAll(string(utf16.Decode(cur)), "\x00", "")); s != "" {
+			out = append(out, s)
+		}
+		cur = cur[:0]
 	}
-	u16 := make([]uint16, 0, len(b)/2)
 	for i := 0; i+1 < len(b); i += 2 {
+		if !forceBE && len(cur) == 0 {
+			if b[i] == 0xFE && b[i+1] == 0xFF {
+				bigEndian = true
+				continue
+			}
+			if b[i] == 0xFF && b[i+1] == 0xFE {
+				bigEndian = false
+				continue
+			}
+		}
 		var v uint16
 		if bigEndian {
 			v = uint16(b[i])<<8 | uint16(b[i+1])
@@ -496,11 +531,13 @@ func decodeUTF16(b []byte, forceBE bool) string {
 			v = uint16(b[i+1])<<8 | uint16(b[i])
 		}
 		if v == 0 {
-			break
+			flush()
+			continue
 		}
-		u16 = append(u16, v)
+		cur = append(cur, v)
 	}
-	return string(utf16.Decode(u16))
+	flush()
+	return out
 }
 
 func parseAPIC(payload []byte) (int, []byte, bool) {
@@ -617,14 +654,162 @@ func parseMPEGFrame(buf []byte, audioBytes int64, m *ParsedMeta) {
 }
 
 func cleanID3v1(b []byte) string {
-	return strings.TrimSpace(string(bytes.TrimRight(b, "\x00 ")))
+	return sanitizeTextValue(string(bytes.TrimRight(b, "\x00 ")))
 }
 
-var genreParenRe = regexp.MustCompile(`^\(\d+\)\s*`)
+const maxPrimaryGenreRunes = 50
+
+var (
+	genreParenAnyRe = regexp.MustCompile(`\(\d+\)\s*`)
+	multiSpaceRe    = regexp.MustCompile(`\s+`)
+)
+
+// sanitizeTextValue guarantees no NUL bytes (\x00) ever survive in parsed metadata strings.
+// Any NUL-separated multi-values are joined with "; ".
+func sanitizeTextValue(s string) string {
+	if !strings.ContainsRune(s, '\x00') {
+		return strings.TrimSpace(s)
+	}
+	parts := strings.Split(s, "\x00")
+	cleaned := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(strings.ReplaceAll(p, "\x00", "")); t != "" {
+			cleaned = append(cleaned, t)
+		}
+	}
+	return strings.Join(cleaned, "; ")
+}
+
+func cleanSingleGenreToken(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	s = multiSpaceRe.ReplaceAllString(strings.TrimSpace(s), " ")
+	return strings.Trim(s, ";,|/ ")
+}
+
+func truncatePrimaryGenre(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	cut := string(runes[:maxRunes])
+	if idx := strings.LastIndexAny(cut, " /-&"); idx >= maxRunes/2 {
+		cut = cut[:idx]
+	}
+	return strings.TrimSpace(cut)
+}
+
+func splitGenreTokens(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	// Replace ID3 numeric parenthesized prefixes like "(17)Rock(13)Pop" with separator
+	s := genreParenAnyRe.ReplaceAllString(raw, ";")
+	s = strings.ReplaceAll(s, "\x00", ";")
+	s = strings.ReplaceAll(s, "|", ";")
+	s = strings.ReplaceAll(s, " / ", ";")
+	if strings.Contains(s, ",") {
+		s = strings.ReplaceAll(s, ",", ";")
+	}
+	var out []string
+	for _, piece := range strings.Split(s, ";") {
+		if tok := cleanSingleGenreToken(piece); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// NormalizeGenreAndTags extracts a concise primary genre (<= 50 runes, NUL-free) and
+// preserves all split sub-genres deduplicated case-insensitively in tags.
+func NormalizeGenreAndTags(rawGenres []string, existingTags []string) (string, []string) {
+	var genreTokens []string
+	seenGenre := make(map[string]struct{})
+	hadMultiOrLong := false
+	for _, raw := range rawGenres {
+		if strings.ContainsRune(raw, '\x00') || len([]rune(strings.TrimSpace(raw))) > maxPrimaryGenreRunes {
+			hadMultiOrLong = true
+		}
+		for _, tok := range splitGenreTokens(raw) {
+			key := strings.ToLower(tok)
+			if _, ok := seenGenre[key]; ok {
+				continue
+			}
+			seenGenre[key] = struct{}{}
+			genreTokens = append(genreTokens, tok)
+		}
+	}
+	if len(genreTokens) > 1 {
+		hadMultiOrLong = true
+	}
+
+	var primary string
+	if len(genreTokens) > 0 {
+		primary = truncatePrimaryGenre(genreTokens[0], maxPrimaryGenreRunes)
+	}
+
+	var tags []string
+	seenTag := make(map[string]struct{})
+	addTag := func(raw string) {
+		for _, seg := range strings.Split(raw, "\x00") {
+			t := cleanSingleGenreToken(seg)
+			if t == "" {
+				continue
+			}
+			key := strings.ToLower(t)
+			if _, ok := seenTag[key]; ok {
+				continue
+			}
+			seenTag[key] = struct{}{}
+			tags = append(tags, t)
+		}
+	}
+	for _, t := range existingTags {
+		addTag(t)
+	}
+	if hadMultiOrLong {
+		for _, g := range genreTokens {
+			addTag(g)
+		}
+	}
+	return primary, tags
+}
+
+func applyParsedGenres(m *ParsedMeta, rawVals []string) {
+	var inputs []string
+	if m.Genre != nil && strings.TrimSpace(*m.Genre) != "" {
+		inputs = append(inputs, *m.Genre)
+	}
+	inputs = append(inputs, rawVals...)
+	primary, tags := NormalizeGenreAndTags(inputs, m.Tags)
+	if primary != "" {
+		m.Genre = &primary
+	}
+	if len(tags) > 0 {
+		m.Tags = tags
+	}
+}
 
 func cleanID3Genre(s string) string {
-	s = strings.TrimSpace(genreParenRe.ReplaceAllString(s, ""))
-	return s
+	primary, _ := NormalizeGenreAndTags([]string{s}, nil)
+	return primary
+}
+
+func sanitizeParsedMeta(m *ParsedMeta) {
+	m.Title = sanitizeTextValue(m.Title)
+	m.Artist = sanitizeTextValue(m.Artist)
+	m.AlbumArtist = sanitizeTextValue(m.AlbumArtist)
+	m.Album = sanitizeTextValue(m.Album)
+	var rawGenres []string
+	if m.Genre != nil {
+		rawGenres = append(rawGenres, *m.Genre)
+	}
+	primary, tags := NormalizeGenreAndTags(rawGenres, m.Tags)
+	if primary != "" {
+		m.Genre = &primary
+	} else {
+		m.Genre = nil
+	}
+	m.Tags = tags
 }
 
 // --- WAV Parser ---
@@ -728,7 +913,7 @@ func parseWAVInfo(b []byte, m *ParsedMeta) {
 		if sz < 0 || off+sz > len(b) {
 			break
 		}
-		val := strings.TrimSpace(string(bytes.TrimRight(b[off:off+sz], "\x00")))
+		val := sanitizeTextValue(string(bytes.TrimRight(b[off:off+sz], "\x00")))
 		off += sz
 		if sz%2 == 1 {
 			off++
@@ -753,9 +938,8 @@ func parseWAVInfo(b []byte, m *ParsedMeta) {
 				}
 			}
 		case "IGNR":
-			if m.Genre == nil && val != "" {
-				g := val
-				m.Genre = &g
+			if val != "" {
+				applyParsedGenres(m, []string{val})
 			}
 		case "ITRK":
 			if m.TrackNumber == nil {
@@ -917,7 +1101,7 @@ func parseAPE(path string) ParsedMeta {
 			}
 			continue
 		}
-		val := strings.TrimSpace(string(valBytes))
+		val := sanitizeTextValue(string(valBytes))
 		switch key {
 		case "TITLE":
 			m.Title = val
@@ -941,8 +1125,7 @@ func parseAPE(path string) ParsedMeta {
 			}
 		case "GENRE":
 			if val != "" {
-				g := val
-				m.Genre = &g
+				applyParsedGenres(&m, []string{string(valBytes)})
 			}
 		}
 	}
@@ -1025,7 +1208,7 @@ func mergeFFProbe(ctx context.Context, path string, m *ParsedMeta) {
 
 	tags := make(map[string]string, len(parsed.Format.Tags))
 	for k, v := range parsed.Format.Tags {
-		tags[strings.ToLower(k)] = strings.TrimSpace(v)
+		tags[strings.ToLower(k)] = sanitizeTextValue(v)
 	}
 	if m.Title == "" {
 		m.Title = tags["title"]
@@ -1055,8 +1238,7 @@ func mergeFFProbe(ctx context.Context, path string, m *ParsedMeta) {
 		}
 	}
 	if m.Genre == nil && tags["genre"] != "" {
-		g := tags["genre"]
-		m.Genre = &g
+		applyParsedGenres(m, []string{tags["genre"]})
 	}
 
 	// Extract embedded cover art via ffmpeg if present (e.g. M4A/ALAC)

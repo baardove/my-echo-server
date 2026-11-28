@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/baardove/my-echo-server/internal/api"
 	"github.com/baardove/my-echo-server/internal/artwork"
@@ -248,5 +249,54 @@ func TestIndexerShardsDeltasAndAPI(t *testing.T) {
 	env := partyEng.Envelope()
 	if !env.Status.IsLive || env.State == nil || len(env.State.Tracks) != 1 || env.State.Tracks[0].Track.Title != "Time" {
 		t.Fatalf("unexpected party state: %+v", env)
+	}
+}
+
+func TestSyncWebhookFiresOnRevisionBump(t *testing.T) {
+	tmp := t.TempDir()
+	musicDir := filepath.Join(tmp, "music")
+	cfgDir := filepath.Join(tmp, "config")
+	writeMinimalWAV(t, filepath.Join(musicDir, "Artist", "Album", "01 - Track.wav"), "Track", "Artist", "Album")
+
+	gotCh := make(chan map[string]any, 2)
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		gotCh <- payload
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hookSrv.Close()
+
+	cfg := &config.Config{
+		ConfigDir:      cfgDir,
+		ServerName:     "Webhook Test NAS",
+		PairingPIN:     "654321",
+		ShardCount:     2,
+		MaxDeltaRevs:   50,
+		SyncWebhookURL: hookSrv.URL,
+		Libraries: []config.LibraryConfig{
+			{ID: "music", Name: "MUSIC", Path: musicDir, ShardCount: 2},
+		},
+	}
+	store, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	artCache, _ := artwork.NewCache(cfg.ArtworkDir())
+	snap, _ := snapshot.NewBuilder(cfg.ShardsDir(), store)
+	idx := indexer.New(cfg, store, artCache, snap)
+
+	if _, err := idx.ScanLibrary(context.Background(), cfg.Libraries[0], ""); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case p := <-gotCh:
+		if p["event"] != "index.updated" || p["libraryId"] != "music" || p["revision"] != float64(1) {
+			t.Fatalf("unexpected webhook payload: %+v", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for sync webhook notification")
 	}
 }

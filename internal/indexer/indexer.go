@@ -1,12 +1,15 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
 	"log"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -368,8 +371,13 @@ func (idx *Indexer) ScanLibrary(ctx context.Context, lib config.LibraryConfig, s
 	})
 	log.Printf("[indexer] %s", summaryMsg)
 
-	if (addedCount > 0 || updatedCount > 0 || len(removed) > 0) && idx.onChanged != nil {
-		idx.onChanged()
+	if addedCount > 0 || updatedCount > 0 || len(removed) > 0 {
+		if idx.onChanged != nil {
+			idx.onChanged()
+		}
+		if webhookURL := strings.TrimSpace(idx.cfg.SyncWebhookURL); webhookURL != "" {
+			go notifySyncWebhook(webhookURL, idx.cfg.ServerName, lib, newRev, addedCount, updatedCount, len(removed), finalTrackCount)
+		}
 	}
 
 	return ScanSummary{
@@ -383,6 +391,48 @@ func (idx *Indexer) ScanLibrary(ctx context.Context, lib config.LibraryConfig, s
 		DirtyShards: dirtyShards,
 		Duration:    dur,
 	}, nil
+}
+
+func notifySyncWebhook(webhookURL, serverName string, lib config.LibraryConfig, revision, added, updated, removed, total int) {
+	payload := map[string]any{
+		"event":           "index.updated",
+		"protocol":        "ERSP",
+		"protocolVersion": "1.0",
+		"serverName":      serverName,
+		"libraryId":       lib.ID,
+		"libraryName":     lib.Name,
+		"revision":        revision,
+		"added":           added,
+		"updated":         updated,
+		"removed":         removed,
+		"totalTracks":     total,
+		"timestamp":       time.Now().UTC(),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(raw))
+	if err != nil {
+		log.Printf("[ersp-webhook] invalid URL %q: %v", webhookURL, err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "my-echo-server/ersp-v1")
+	req.Header.Set("X-Echo-Event", "index.updated")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("[ersp-webhook] notify %s failed: %v", webhookURL, err)
+		return
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		log.Printf("[ersp-webhook] notify %s returned HTTP %d", webhookURL, resp.StatusCode)
+	} else {
+		log.Printf("[ersp-webhook] notified %s (library=%s rev=%d +%d ~%d -%d)", webhookURL, lib.ID, revision, added, updated, removed)
+	}
 }
 
 func (idx *Indexer) buildTrackRecord(
@@ -469,6 +519,7 @@ func (idx *Indexer) buildTrackRecord(
 		DiscNumber:         meta.DiscNumber,
 		Year:               meta.Year,
 		Genre:              meta.Genre,
+		Tags:               meta.Tags,
 		Duration:           meta.Duration,
 		SampleRate:         meta.SampleRate,
 		BitDepth:           meta.BitDepth,
