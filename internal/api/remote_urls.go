@@ -90,6 +90,7 @@ func (s *Server) buildRemoteURLs(r *http.Request) map[string]any {
 			"base":  base,
 			"login": base + "/login",
 			"admin": base + "/admin",
+			"sync":  base + "/api/v2/sync/protocol",
 		}
 		switch s.cfg.Remote.PlayerURLAccess {
 		case config.RemoteAccessPublic:

@@ -35,12 +35,22 @@ func (s *Server) handleSyncProtocol(w http.ResponseWriter, r *http.Request) {
 		edMeta = s.snap.GetEditorialMeta()
 	}
 
+	pubBase := s.activePublicBaseURL(r)
+	tunnelActive := s.tunnel != nil && strings.TrimSpace(s.tunnel.ActiveBaseURL()) != ""
+	syncEndpoint := ""
+	if pubBase != "" {
+		syncEndpoint = pubBase + "/api/v2/sync/radio"
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"protocol":        ERSPProtocolName,
 		"protocolVersion": ERSPProtocolVersion,
 		"serverName":      s.cfg.ServerName,
 		"serverKind":      "echo-server",
 		"serverTime":      time.Now().UTC(),
+		"publicBaseURL":   pubBase,
+		"tunnelActive":    tunnelActive,
+		"syncEndpoint":    syncEndpoint,
 		"capabilities": []string{
 			"index-v2",
 			"delta-shards",
@@ -50,6 +60,7 @@ func (s *Server) handleSyncProtocol(w http.ResponseWriter, r *http.Request) {
 			"nationality-audience",
 			"artwork-proxy",
 			"track-transcode-mp3",
+			"cloudflare-tunnel-sync",
 		},
 		"libraries":     libs,
 		"analysisCount": len(analysisList),
