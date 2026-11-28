@@ -1858,6 +1858,25 @@
         <div id="srvLibsList" style="margin-top:14px;display:flex;flex-direction:column;gap:8px;"></div>
       </div>
 
+      <div class="card" style="margin-bottom:16px;border-color:rgba(0,229,255,0.38);">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="card-title" style="margin:0;color:var(--cyan);">RADIOGC / ERSP v1 TWO-WAY SYNC</div>
+            <span class="badge dim" id="srvRadioSyncBadge">NOT CONFIGURED</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-mint btn-sm" id="srvRadioSyncBtn" onclick="triggerRadioGCSync(false)">Sync with RadioGC Now</button>
+            <button class="btn btn-dim btn-sm" id="srvRadioFullSyncBtn" onclick="triggerRadioGCSync(true)" title="Trigger a full catalog &amp; bidirectional metadata sync on RadioGC">Force Full Sync</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <input id="srvSyncWebhookInput" class="search-input" style="flex:1;min-width:240px;" placeholder="https://radiograncanaria.com/api/echo-sync/webhook" />
+          <button class="btn btn-dim btn-sm" onclick="saveSrvSyncWebhookURL()">Save Webhook URL</button>
+        </div>
+        <div class="mono" id="srvRadioSyncText" style="margin-bottom:10px;color:var(--text-2);">Trigger an immediate bidirectional ERSP v1 sync (catalog, DSP analysis, ratings, nationality/audience &amp; editorial) from Echo Server.</div>
+        <div id="srvSyncClientsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
       <div class="card" style="margin-bottom:16px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
           <div class="card-title" style="margin:0;">ARTIST &amp; ALBUM EDITORIAL ENRICHMENT (DEEZER + WIKIPEDIA)</div>
@@ -9542,7 +9561,113 @@ async function refreshServerStatus() {
 
     // Lidarr Nudges
     renderLidarrStatus(data.lidarrStatus);
+
+    // ERSP v1 / RadioGC Two-Way Sync card on #server
+    renderServerRadioSyncCard(data.syncWebhookURL || "", data.syncClients || []);
   } catch (e) {}
+}
+
+function renderServerRadioSyncCard(webhookUrl, clients) {
+  const inp = document.getElementById("srvSyncWebhookInput");
+  if (inp && document.activeElement !== inp) {
+    inp.value = webhookUrl || "";
+  }
+  const badge = document.getElementById("srvRadioSyncBadge");
+  if (badge) {
+    if (webhookUrl) {
+      badge.textContent = clients.length ? `READY · ${clients.length} CLIENT${clients.length === 1 ? "" : "S"}` : "WEBHOOK READY";
+      badge.className = "badge mint";
+    } else if (clients.length) {
+      badge.textContent = `${clients.length} CLIENT${clients.length === 1 ? "" : "S"} · NO WEBHOOK`;
+      badge.className = "badge amber";
+    } else {
+      badge.textContent = "NOT CONFIGURED";
+      badge.className = "badge dim";
+    }
+  }
+  const list = document.getElementById("srvSyncClientsList");
+  if (!list) return;
+  if (!clients || !clients.length) {
+    list.innerHTML = '<div class="mono" style="font-size:11.5px;color:var(--text-3);">No external ERSP v1 sync clients recorded yet. Save RadioGC\'s webhook URL above and click "Sync with RadioGC Now".</div>';
+    return;
+  }
+  list.innerHTML = clients.map(c => {
+    const lastStr = c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleString() : "Unknown";
+    const revs = c.lastLibraryRevisions ? Object.entries(c.lastLibraryRevisions).map(([k, v]) => `${k}:r${v}`).join(", ") : "";
+    return `<div class="track-row" style="grid-template-columns:1fr auto;padding:7px 10px;">
+      <div class="track-main">
+        <div class="track-name" style="font-size:13px;">
+          ${esc(c.clientId || "unknown")}
+          <span class="badge mint" style="margin-left:4px;">ERSP v${esc(c.protocolVersion || "1.0")}</span>
+          <span class="badge dim" style="margin-left:4px;">${c.totalSyncs || 1} syncs</span>
+        </div>
+        <div class="track-artist" style="font-size:11px;">
+          Last sync: ${esc(lastStr)}${c.remoteAddr ? " · " + esc(c.remoteAddr) : ""}${revs ? " · " + esc(revs) : ""}
+        </div>
+      </div>
+      <div class="mono" style="font-size:10.5px;color:var(--text-2);text-align:right;">
+        merged: ${c.mergedTrackStats || 0} stats · ${c.mergedTrackAnalysis || 0} dsp · ${(c.mergedAlbumEditorial || 0) + (c.mergedArtistEditorial || 0)} ed
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function saveSrvSyncWebhookURL() {
+  const inp = document.getElementById("srvSyncWebhookInput");
+  const url = (inp?.value || "").trim();
+  const res = await fetch("/api/v2/admin/settings", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ syncWebhookURL: url })
+  });
+  if (res.ok) {
+    const setInp = document.getElementById("setSyncWebhookURL");
+    if (setInp) setInp.value = url;
+    showToast(url ? "Sync Webhook URL saved!" : "Sync Webhook URL cleared");
+    refreshServerStatus();
+  } else {
+    showToast("Failed to save Sync Webhook URL");
+  }
+}
+
+async function triggerRadioGCSync(forceFull = false) {
+  const inp = document.getElementById("srvSyncWebhookInput");
+  const url = (inp?.value || "").trim();
+  const btn = document.getElementById(forceFull ? "srvRadioFullSyncBtn" : "srvRadioSyncBtn");
+  const statusEl = document.getElementById("srvRadioSyncText");
+  const badge = document.getElementById("srvRadioSyncBadge");
+  if (!url) {
+    showToast("Enter RadioGC's webhook URL first (e.g. https://radiograncanaria.com/api/echo-sync/webhook)");
+    inp?.focus();
+    return;
+  }
+  const origLabel = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Triggering…"; }
+  if (badge) { badge.textContent = "TRIGGERING…"; badge.className = "badge amber"; }
+  try {
+    const res = await fetch("/api/v2/admin/sync/trigger", {
+      method: "POST",
+      headers: { ...HEADERS, "Content-Type": "application/json" },
+      body: JSON.stringify({ webhookUrl: url, forceFull: !!forceFull, saveUrl: true })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok) {
+      const msg = d.error || `Sync trigger failed (HTTP ${res.status})`;
+      if (statusEl) statusEl.innerHTML = `<span style="color:var(--coral);">${esc(msg)}</span>`;
+      showToast(msg);
+      return;
+    }
+    const remoteMsg = d.remote?.already_running
+      ? "RadioGC sync is already running in background."
+      : (d.remote?.message || (forceFull ? "RadioGC full two-way sync started!" : "RadioGC two-way sync started!"));
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--mint);">${esc(remoteMsg)}</span> <span class="mono" style="color:var(--text-3);">(${new Date().toLocaleTimeString()})</span>`;
+    showToast(remoteMsg);
+    setTimeout(refreshServerStatus, 1500);
+    setTimeout(refreshServerStatus, 5000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+    setTimeout(refreshServerStatus, 800);
+  }
 }
 
 async function triggerMetadataBackfill(force = false) {

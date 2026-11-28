@@ -376,7 +376,7 @@ func (idx *Indexer) ScanLibrary(ctx context.Context, lib config.LibraryConfig, s
 			idx.onChanged()
 		}
 		if webhookURL := strings.TrimSpace(idx.cfg.SyncWebhookURL); webhookURL != "" {
-			go notifySyncWebhook(webhookURL, idx.cfg.ServerName, lib, newRev, addedCount, updatedCount, len(removed), finalTrackCount)
+			go notifySyncWebhook(webhookURL, idx.cfg.PairingPIN, idx.cfg.ServerName, lib, newRev, addedCount, updatedCount, len(removed), finalTrackCount)
 		}
 	}
 
@@ -393,7 +393,7 @@ func (idx *Indexer) ScanLibrary(ctx context.Context, lib config.LibraryConfig, s
 	}, nil
 }
 
-func notifySyncWebhook(webhookURL, serverName string, lib config.LibraryConfig, revision, added, updated, removed, total int) {
+func notifySyncWebhook(webhookURL, echoToken, serverName string, lib config.LibraryConfig, revision, added, updated, removed, total int) {
 	payload := map[string]any{
 		"event":           "index.updated",
 		"protocol":        "ERSP",
@@ -406,6 +406,7 @@ func notifySyncWebhook(webhookURL, serverName string, lib config.LibraryConfig, 
 		"updated":         updated,
 		"removed":         removed,
 		"totalTracks":     total,
+		"background":      true,
 		"timestamp":       time.Now().UTC(),
 	}
 	raw, err := json.Marshal(payload)
@@ -422,6 +423,9 @@ func notifySyncWebhook(webhookURL, serverName string, lib config.LibraryConfig, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "my-echo-server/ersp-v1")
 	req.Header.Set("X-Echo-Event", "index.updated")
+	if tok := strings.TrimSpace(echoToken); tok != "" {
+		req.Header.Set("X-Echo-Token", tok)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.Printf("[ersp-webhook] notify %s failed: %v", webhookURL, err)

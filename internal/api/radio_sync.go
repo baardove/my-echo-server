@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -433,5 +436,121 @@ func (s *Server) handleRadioSync(w http.ResponseWriter, r *http.Request) {
 		AlbumEditorial:  albEd,
 		ArtistEditorial: artEd,
 		Playlists:       playlists,
+	})
+}
+
+// handleAdminSyncTrigger lets an admin trigger an outbound ERSP v1 sync webhook
+// (e.g. RadioGC's POST /api/echo-sync/webhook) directly from Echo Server's #server UI.
+func (s *Server) handleAdminSyncTrigger(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		WebhookURL string `json:"webhookUrl"`
+		ForceFull  bool   `json:"forceFull"`
+		SaveURL    bool   `json:"saveUrl"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16_384)).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+
+	targetURL := strings.TrimSpace(req.WebhookURL)
+	if targetURL != "" {
+		if req.SaveURL || strings.TrimSpace(s.cfg.SyncWebhookURL) == "" {
+			s.cfg.SyncWebhookURL = targetURL
+			_ = s.cfg.Save()
+		}
+	} else {
+		targetURL = strings.TrimSpace(s.cfg.SyncWebhookURL)
+	}
+	if targetURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "No Sync Webhook URL configured — enter RadioGC's webhook URL (e.g. https://radiograncanaria.com/api/echo-sync/webhook) first.",
+		})
+		return
+	}
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		targetURL = "https://" + targetURL
+	}
+
+	libs, _ := s.store.ListLibraries()
+	payload := map[string]any{
+		"event":           "sync.manual",
+		"protocol":        ERSPProtocolName,
+		"protocolVersion": ERSPProtocolVersion,
+		"serverName":      s.cfg.ServerName,
+		"publicBaseURL":   s.activePublicBaseURL(r),
+		"forceFull":       req.ForceFull,
+		"force_full":      req.ForceFull,
+		"background":      true,
+		"libraries":       libs,
+		"timestamp":       time.Now().UTC(),
+	}
+	rawBody, _ := json.Marshal(payload)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawBody))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid webhook URL: " + err.Error()})
+		return
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("User-Agent", "my-echo-server/ersp-v1")
+	httpReq.Header.Set("X-Echo-Event", "sync.manual")
+	if pin := strings.TrimSpace(s.cfg.PairingPIN); pin != "" {
+		httpReq.Header.Set("X-Echo-Token", pin)
+	}
+
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		log.Printf("[ersp-trigger] POST %s failed: %v", targetURL, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":         false,
+			"webhookUrl": targetURL,
+			"error":      "Could not reach sync target: " + err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 65_536))
+	var remoteAny any
+	if len(respBytes) > 0 {
+		if json.Unmarshal(respBytes, &remoteAny) != nil {
+			remoteAny = strings.TrimSpace(string(respBytes))
+		}
+	}
+
+	if resp.StatusCode >= 300 {
+		errMsg := fmt.Sprintf("Remote sync target returned HTTP %d", resp.StatusCode)
+		if m, ok := remoteAny.(map[string]any); ok {
+			if det, ok := m["detail"].(string); ok && det != "" {
+				errMsg = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, det)
+			} else if eStr, ok := m["error"].(string); ok && eStr != "" {
+				errMsg = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, eStr)
+			}
+		}
+		log.Printf("[ersp-trigger] POST %s -> %s", targetURL, errMsg)
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":           false,
+			"webhookUrl":   targetURL,
+			"remoteStatus": resp.StatusCode,
+			"remote":       remoteAny,
+			"error":        errMsg,
+		})
+		return
+	}
+
+	log.Printf("[ersp-trigger] POST %s (forceFull=%v) -> HTTP %d", targetURL, req.ForceFull, resp.StatusCode)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"webhookUrl":   targetURL,
+		"forceFull":    req.ForceFull,
+		"remoteStatus": resp.StatusCode,
+		"remote":       remoteAny,
+		"message":      "Sync triggered on remote client!",
 	})
 }

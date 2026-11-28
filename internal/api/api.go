@@ -191,6 +191,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/sync/radio", s.requireAuth(s.handleRadioSync))
 	mux.HandleFunc("/api/v2/admin/status", s.requireAdmin(s.handleAdminStatus))
 	mux.HandleFunc("/api/v2/admin/scan", s.requireAdmin(s.handleAdminScan))
+	mux.HandleFunc("/api/v2/admin/sync/trigger", s.requireAdmin(s.handleAdminSyncTrigger))
 	mux.HandleFunc("/api/v2/admin/settings", s.requireAdmin(s.handleAdminSettings))
 	mux.HandleFunc("/api/v2/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/v2/admin/editorial/enrich", s.requireAdmin(s.handleAdminEditorialEnrich))
@@ -951,6 +952,10 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	if s.backfill != nil {
 		backfillStatus = s.backfill.Status()
 	}
+	syncClients, _ := s.store.ListSyncClients()
+	if syncClients == nil {
+		syncClients = []db.SyncClientStatus{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"serverName":      s.cfg.ServerName,
 		"pairingPIN":      s.cfg.PairingPIN,
@@ -965,6 +970,8 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		"backfillStatus":  backfillStatus,
 		"lidarrStatus":    lidarrStatus,
 		"partyStatus":     s.party.Status(),
+		"syncWebhookURL":  s.cfg.SyncWebhookURL,
+		"syncClients":     syncClients,
 		"libraries":       out,
 	})
 }

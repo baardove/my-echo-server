@@ -402,3 +402,45 @@ func TestArtworkAndTrackStreamRangeAndHeadSupport(t *testing.T) {
 		t.Fatalf("HEAD transcode failed: status=%d", thRec.Code)
 	}
 }
+
+func TestAdminSyncTriggerCallsWebhookWithEchoToken(t *testing.T) {
+	srv, _, _, _, pin := newTestERSPServer(t)
+	handler := srv.Handler()
+
+	var gotToken, gotEvent string
+	var gotBody map[string]any
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Echo-Token")
+		gotEvent = r.Header.Get("X-Echo-Event")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"started":true,"message":"RadioGC sync started"}`))
+	}))
+	defer hookSrv.Close()
+
+	body, _ := json.Marshal(map[string]any{
+		"webhookUrl": hookSrv.URL,
+		"forceFull":  true,
+		"saveUrl":    true,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/admin/sync/trigger", bytes.NewReader(body))
+	req.Header.Set("X-Echo-Token", pin)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin sync trigger status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotToken != pin {
+		t.Fatalf("expected X-Echo-Token %q on outbound webhook, got %q", pin, gotToken)
+	}
+	if gotEvent != "sync.manual" {
+		t.Fatalf("expected X-Echo-Event sync.manual, got %q", gotEvent)
+	}
+	if gotBody["forceFull"] != true {
+		t.Fatalf("expected forceFull=true in webhook body, got %+v", gotBody)
+	}
+	if srv.cfg.SyncWebhookURL != hookSrv.URL {
+		t.Fatalf("expected saved SyncWebhookURL %q, got %q", hookSrv.URL, srv.cfg.SyncWebhookURL)
+	}
+}
