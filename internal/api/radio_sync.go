@@ -1,8 +1,10 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +18,69 @@ const (
 	ERSPProtocolName    = "ERSP"
 	ERSPProtocolVersion = "1.0"
 )
+
+// decodeRequestJSON decodes a JSON request body, transparently decompressing Content-Encoding: gzip.
+// maxBytes bounds the decoded stream to guard against oversized payloads or zip bombs.
+func decodeRequestJSON(r *http.Request, maxBytes int64, dst any) error {
+	var body io.Reader = r.Body
+	if strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") {
+		gzr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return err
+		}
+		defer gzr.Close()
+		body = gzr
+	}
+	return json.NewDecoder(io.LimitReader(body, maxBytes)).Decode(dst)
+}
+
+func ptrUnix(t *time.Time) int64 {
+	if t == nil || t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+func trackStatsModifiedUnix(st db.SharedTrackStats) int64 {
+	best := int64(0)
+	if !st.UpdatedAt.IsZero() && st.UpdatedAt.Unix() > best {
+		best = st.UpdatedAt.Unix()
+	}
+	for _, tp := range []*time.Time{
+		st.RatingUpdatedAt,
+		st.NationalityUpdatedAt,
+		st.TagsUpdatedAt,
+		st.LastPlayedAt,
+		st.OnlineFetchedAt,
+	} {
+		if u := ptrUnix(tp); u > best {
+			best = u
+		}
+	}
+	return best
+}
+
+func albumEditorialModifiedUnix(ae db.AlbumEditorial) int64 {
+	best := int64(0)
+	if !ae.FetchedAt.IsZero() {
+		best = ae.FetchedAt.Unix()
+	}
+	if u := ptrUnix(ae.NationalityUpdatedAt); u > best {
+		best = u
+	}
+	return best
+}
+
+func artistEditorialModifiedUnix(ae db.ArtistEditorial) int64 {
+	best := int64(0)
+	if !ae.FetchedAt.IsZero() {
+		best = ae.FetchedAt.Unix()
+	}
+	if u := ptrUnix(ae.NationalityUpdatedAt); u > best {
+		best = u
+	}
+	return best
+}
 
 // handleSyncProtocol returns ERSP v1 protocol capabilities, library revisions, and metadata counts.
 func (s *Server) handleSyncProtocol(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +107,7 @@ func (s *Server) handleSyncProtocol(w http.ResponseWriter, r *http.Request) {
 		syncEndpoint = pubBase + "/api/v2/sync/radio"
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
 		"protocol":        ERSPProtocolName,
 		"protocolVersion": ERSPProtocolVersion,
 		"serverName":      s.cfg.ServerName,
@@ -70,13 +135,13 @@ func (s *Server) handleSyncProtocol(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleSyncAnalysis supports bulk pull (GET ?since=<unix_ts>) and merge push (POST) of TrackAnalysis rows.
+// handleSyncAnalysis supports bulk pull (GET ?since=<unix_ts>) and merge push (POST, plain or gzip) of TrackAnalysis rows.
 func (s *Server) handleSyncAnalysis(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var req struct {
 			Analysis []db.TrackAnalysis `json:"analysis"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32_000_000)).Decode(&req); err != nil {
+		if err := decodeRequestJSON(r, 48_000_000, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid analysis JSON"})
 			return
 		}
@@ -159,12 +224,18 @@ func (s *Server) handleRadioSync(w http.ResponseWriter, r *http.Request) {
 
 	var req radioSyncRequest
 	if r.Method == http.MethodPost {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 48_000_000)).Decode(&req); err != nil && err != io.EOF {
+		if err := decodeRequestJSON(r, 64_000_000, &req); err != nil && err != io.EOF {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid ERSP sync payload"})
 			return
 		}
+		if req.SinceUnix == 0 {
+			if q := strings.TrimSpace(r.URL.Query().Get("since")); q != "" {
+				req.SinceUnix, _ = strconv.ParseInt(q, 10, 64)
+			}
+		}
 	} else {
 		req.SinceUnix, _ = strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
+		req.ClientID = strings.TrimSpace(r.URL.Query().Get("clientId"))
 	}
 
 	var merged radioSyncMergedCounts
@@ -257,9 +328,9 @@ func (s *Server) handleRadioSync(w http.ResponseWriter, r *http.Request) {
 		stats = []db.SharedTrackStats{}
 	}
 	if req.SinceUnix > 0 {
-		filtered := make([]db.SharedTrackStats, 0, len(stats))
+		filtered := make([]db.SharedTrackStats, 0)
 		for _, st := range stats {
-			if st.UpdatedAt.Unix() >= req.SinceUnix {
+			if trackStatsModifiedUnix(st) >= req.SinceUnix {
 				filtered = append(filtered, st)
 			}
 		}
@@ -273,13 +344,40 @@ func (s *Server) handleRadioSync(w http.ResponseWriter, r *http.Request) {
 	if albRatings == nil {
 		albRatings = []db.SharedAlbumRating{}
 	}
+	if req.SinceUnix > 0 {
+		filtered := make([]db.SharedAlbumRating, 0)
+		for _, ar := range albRatings {
+			if ar.UpdatedAt.Unix() >= req.SinceUnix {
+				filtered = append(filtered, ar)
+			}
+		}
+		albRatings = filtered
+	}
 	albEd, _ := s.store.ListAlbumEditorial()
 	if albEd == nil {
 		albEd = []db.AlbumEditorial{}
 	}
+	if req.SinceUnix > 0 {
+		filtered := make([]db.AlbumEditorial, 0)
+		for _, ae := range albEd {
+			if albumEditorialModifiedUnix(ae) >= req.SinceUnix {
+				filtered = append(filtered, ae)
+			}
+		}
+		albEd = filtered
+	}
 	artEd, _ := s.store.ListArtistEditorial()
 	if artEd == nil {
 		artEd = []db.ArtistEditorial{}
+	}
+	if req.SinceUnix > 0 {
+		filtered := make([]db.ArtistEditorial, 0)
+		for _, ae := range artEd {
+			if artistEditorialModifiedUnix(ae) >= req.SinceUnix {
+				filtered = append(filtered, ae)
+			}
+		}
+		artEd = filtered
 	}
 
 	includePlaylists := true
@@ -289,6 +387,37 @@ func (s *Server) handleRadioSync(w http.ResponseWriter, r *http.Request) {
 	var playlists []db.SharedPlaylist
 	if includePlaylists {
 		playlists, _ = s.store.ListPlaylists(false)
+	}
+
+	// Record client sync status for Admin UI & operational visibility
+	clientID := strings.TrimSpace(req.ClientID)
+	if clientID != "" || r.Method == http.MethodPost {
+		if clientID == "" {
+			clientID = "ersp-client"
+		}
+		protoVer := strings.TrimSpace(req.ProtocolVersion)
+		if protoVer == "" {
+			protoVer = ERSPProtocolVersion
+		}
+		libRevs := make(map[string]int, len(libs))
+		for _, l := range libs {
+			libRevs[l.ID] = l.CurrentRevision
+		}
+		_ = s.store.RecordSyncClient(db.SyncClientStatus{
+			ClientID:              clientID,
+			ProtocolVersion:       protoVer,
+			RemoteAddr:            clientIPKey(r),
+			LastSyncAt:            time.Now().UTC(),
+			LastSinceUnix:         req.SinceUnix,
+			LastLibraryRevisions:  libRevs,
+			MergedTrackStats:      merged.TrackStats,
+			MergedTrackAnalysis:   merged.TrackAnalysis,
+			MergedAlbumEditorial:  merged.AlbumEditorial,
+			MergedArtistEditorial: merged.ArtistEditorial,
+		})
+		log.Printf("[ersp] sync client=%s since=%d merged=(stats:%d analysis:%d albumEd:%d artistEd:%d) returned=(stats:%d analysis:%d albumEd:%d artistEd:%d)",
+			clientID, req.SinceUnix, merged.TrackStats, merged.TrackAnalysis, merged.AlbumEditorial, merged.ArtistEditorial,
+			len(stats), len(analyses), len(albEd), len(artEd))
 	}
 
 	writeMaybeGzipJSON(w, r, http.StatusOK, radioSyncResponse{

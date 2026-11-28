@@ -376,6 +376,7 @@ type Config struct {
 	LidarrURL               string          `json:"lidarrURL,omitempty"`
 	LidarrAPIKey            string          `json:"lidarrAPIKey,omitempty"`
 	LidarrPollEnabled       bool            `json:"lidarrPollEnabled"`
+	SyncWebhookURL          string          `json:"syncWebhookURL,omitempty"`
 	AdvancedAnalysisEnabled bool            `json:"advancedAnalysisEnabled"`
 	MetadataBackfillModel   string          `json:"metadataBackfillModel,omitempty"`
 	AutoMetadataBackfill    bool            `json:"autoMetadataBackfill,omitempty"`
@@ -501,6 +502,9 @@ func Load() (*Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("ECHO_LIDARR_API_KEY")); v != "" {
 		cfg.LidarrAPIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ECHO_SYNC_WEBHOOK_URL")); v != "" {
+		cfg.SyncWebhookURL = v
 	}
 	if v := strings.TrimSpace(os.Getenv("ECHO_GEMINI_API_KEY")); v != "" {
 		cfg.DJ.GeminiAPIKey = v

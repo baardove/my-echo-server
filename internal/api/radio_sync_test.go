@@ -2,46 +2,92 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/baardove/my-echo-server/internal/artwork"
 	"github.com/baardove/my-echo-server/internal/config"
 	"github.com/baardove/my-echo-server/internal/db"
 	"github.com/baardove/my-echo-server/internal/party"
 	"github.com/baardove/my-echo-server/internal/snapshot"
 )
 
-func newTestERSPServer(t *testing.T) (*Server, *db.Store, string) {
+func newTestERSPServer(t *testing.T) (*Server, *db.Store, *artwork.Cache, string, string) {
 	t.Helper()
 	dir := t.TempDir()
+	musicDir := filepath.Join(dir, "music")
+	if err := os.MkdirAll(musicDir, 0o755); err != nil {
+		t.Fatalf("mkdir music: %v", err)
+	}
 	store, err := db.Open(filepath.Join(dir, "echo.sqlite"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
+	artCache, err := artwork.NewCache(filepath.Join(dir, "artwork"))
+	if err != nil {
+		t.Fatalf("artwork.NewCache: %v", err)
+	}
 	snap, err := snapshot.NewBuilder(filepath.Join(dir, "shards"), store)
 	if err != nil {
 		t.Fatalf("snapshot.NewBuilder: %v", err)
 	}
 	cfg := &config.Config{
+		ConfigDir:  dir,
 		ServerName: "Test Echo NAS",
 		PairingPIN: "123456",
+		Libraries: []config.LibraryConfig{
+			{ID: "music", Name: "MUSIC", Path: musicDir, ShardCount: 2},
+		},
 	}
-	partyEngine := party.NewEngine(cfg, store, nil)
-	srv := New(cfg, store, nil, snap, nil, partyEngine, nil)
-	return srv, store, cfg.PairingPIN
+	_ = store.UpsertLibrary("music", "MUSIC", musicDir, 2)
+	partyEngine := party.NewEngine(cfg, store, artCache)
+	srv := New(cfg, store, artCache, snap, nil, partyEngine, nil)
+	return srv, store, artCache, musicDir, cfg.PairingPIN
+}
+
+func gzipBytes(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(raw); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func decodeMaybeGzipResponse(t *testing.T, rec *httptest.ResponseRecorder, dst any) {
+	t.Helper()
+	var r io.Reader = rec.Body
+	if strings.Contains(strings.ToLower(rec.Header().Get("Content-Encoding")), "gzip") {
+		gzr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("gunzip response: %v", err)
+		}
+		defer gzr.Close()
+		r = gzr
+	}
+	if err := json.NewDecoder(r).Decode(dst); err != nil {
+		t.Fatalf("decode response json: %v", err)
+	}
 }
 
 func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
-	srv, store, pin := newTestERSPServer(t)
+	srv, store, _, _, pin := newTestERSPServer(t)
 	handler := srv.Handler()
 
-	// Seed existing Echo-side track stats and analysis
 	t1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	t2 := t1.Add(2 * time.Hour)
 	rating4 := 4
@@ -56,6 +102,7 @@ func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
 			ArtistNationality:    &natNO,
 			Audience:             []string{"Norwegian"},
 			NationalityUpdatedAt: &t1,
+			Tags:                 []string{"Pop", "Classic"},
 			UpdatedAt:            t2,
 		},
 	}); err != nil {
@@ -87,17 +134,12 @@ func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
 		t.Fatalf("protocol status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	var proto map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proto); err != nil {
-		t.Fatalf("decode protocol: %v", err)
-	}
+	decodeMaybeGzipResponse(t, rec, &proto)
 	if proto["protocol"] != "ERSP" || proto["protocolVersion"] != "1.0" {
 		t.Fatalf("unexpected protocol header: %+v", proto)
 	}
 
-	// 2. Push RadioGC updates via POST /api/v2/sync/radio
-	// RadioGC has: higher play count (15), newer LastPlayedAt, newer Nationality/Audience override,
-	// newer Tags, older rating (should NOT overwrite Echo's newer 4-star rating!),
-	// plus Spotify audioFeatures + outroSilenceSec and ArtistEditorial verified facts.
+	// 2. Push RadioGC updates via POST /api/v2/sync/radio with plain JSON
 	rating2 := 2
 	natNOUS := "norway"
 	origin := "Bergen, Norway"
@@ -115,8 +157,7 @@ func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
 				ArtistNationality:    &natNOUS,
 				Audience:             []string{"international"},
 				NationalityUpdatedAt: &t2, // newer than Echo's t1
-				Tags:                 []string{"Pop", "80s", "Synthpop"},
-				TagsUpdatedAt:        &t2,
+				Tags:                 []string{"pop", "80s", "Synthpop"}, // untimestamped -> case-insensitive union
 				UpdatedAt:            t2,
 			},
 		},
@@ -155,9 +196,7 @@ func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
 	}
 
 	var resp radioSyncResponse
-	if err := json.Unmarshal(syncRec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode radio sync response: %v", err)
-	}
+	decodeMaybeGzipResponse(t, syncRec, &resp)
 	if resp.Merged.TrackStats != 1 || resp.Merged.TrackAnalysis != 1 || resp.Merged.ArtistEditorial != 1 {
 		t.Fatalf("unexpected merged counts: %+v", resp.Merged)
 	}
@@ -177,31 +216,189 @@ func TestERSPProtocolHandshakeAndBidirectionalRadioSync(t *testing.T) {
 	if len(st.Audience) != 1 || st.Audience[0] != "International" {
 		t.Fatalf("expected newer normalized Audience [International], got %v", st.Audience)
 	}
+	// Untimestamped tags should union case-insensitively: Pop, Classic, 80s, Synthpop
+	if len(st.Tags) != 4 {
+		t.Fatalf("expected 4 unioned tags [Pop Classic 80s Synthpop], got %v", st.Tags)
+	}
 
 	// Verify merged TrackAnalysis kept Echo's BPM/PeakDB and merged RadioGC's OutroSilenceSec + AudioFeatures
 	if len(resp.TrackAnalysis) != 1 {
 		t.Fatalf("expected 1 trackAnalysis, got %d", len(resp.TrackAnalysis))
 	}
 	an := resp.TrackAnalysis[0]
-	if an.BPM != 124.0 {
-		t.Fatalf("expected preserved BPM 124, got %v", an.BPM)
-	}
-	if an.PeakDB == 0 {
-		t.Fatalf("expected auto-derived PeakDB from PeakLinear, got 0")
-	}
-	if an.IntroSilenceSec != 12.5 || an.OutroSilenceSec != 8.5 {
-		t.Fatalf("expected intro=12.5 outro=8.5, got intro=%v outro=%v", an.IntroSilenceSec, an.OutroSilenceSec)
+	if an.BPM != 124.0 || an.PeakDB == 0 || an.IntroSilenceSec != 12.5 || an.OutroSilenceSec != 8.5 {
+		t.Fatalf("unexpected merged analysis: %+v", an)
 	}
 	if an.AudioFeatures["danceability"] != 0.77 {
 		t.Fatalf("expected merged audioFeatures danceability=0.77, got %+v", an.AudioFeatures)
 	}
 
-	// Verify GET /api/v2/sync/analysis returns the merged analysis
-	anReq := httptest.NewRequest(http.MethodGet, "/api/v2/sync/analysis", nil)
+	// Verify sync client was recorded
+	clients, err := store.ListSyncClients()
+	if err != nil || len(clients) != 1 || clients[0].ClientID != "radiogc" || clients[0].TotalSyncs != 1 {
+		t.Fatalf("expected recorded sync client radiogc, err=%v clients=%+v", err, clients)
+	}
+}
+
+func TestERSPGzipPostAndIncrementalSinceUnixFiltering(t *testing.T) {
+	srv, store, _, _, pin := newTestERSPServer(t)
+	handler := srv.Handler()
+
+	tOld := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	tCut := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	tNew := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	lblOld := "Old Label"
+	lblNew := "New Label"
+	sumOld := "Old Bio"
+	sumNew := "New Bio"
+
+	// Seed old + new rows across all 4 synced collections
+	_ = store.MergeTrackStats([]db.SharedTrackStats{
+		{TrackID: "old-tk", UserPlayCount: 1, UpdatedAt: tOld},
+		{TrackID: "new-tk", UserPlayCount: 2, UpdatedAt: tNew},
+	})
+	_ = store.UpsertTrackAnalysis(db.TrackAnalysis{TrackKey: "old-tk", BPM: 100, AnalyzedAt: tOld})
+	_ = store.UpsertTrackAnalysis(db.TrackAnalysis{TrackKey: "new-tk", BPM: 128, AnalyzedAt: tNew})
+	_ = store.MergeAlbumEditorial([]db.AlbumEditorial{
+		{AlbumKey: "old-alb", Label: &lblOld, FetchedAt: tOld},
+		{AlbumKey: "new-alb", Label: &lblNew, FetchedAt: tNew},
+	})
+	_ = store.MergeArtistEditorial([]db.ArtistEditorial{
+		{ArtistKey: "old-art", Summary: &sumOld, FetchedAt: tOld},
+		{ArtistKey: "new-art", Summary: &sumNew, FetchedAt: tNew},
+	})
+
+	// 1. Gzipped POST /api/v2/sync/analysis
+	anPayload, _ := json.Marshal(map[string]any{
+		"analysis": []db.TrackAnalysis{
+			{TrackKey: "gz-tk", BPM: 132.5, Energy: 0.9, AnalyzedAt: tNew},
+		},
+	})
+	anReq := httptest.NewRequest(http.MethodPost, "/api/v2/sync/analysis", bytes.NewReader(gzipBytes(t, anPayload)))
 	anReq.Header.Set("X-Echo-Token", pin)
+	anReq.Header.Set("Content-Type", "application/json")
+	anReq.Header.Set("Content-Encoding", "gzip")
 	anRec := httptest.NewRecorder()
 	handler.ServeHTTP(anRec, anReq)
 	if anRec.Code != http.StatusOK {
-		t.Fatalf("sync/analysis status = %d", anRec.Code)
+		t.Fatalf("gzip POST /api/v2/sync/analysis status=%d body=%s", anRec.Code, anRec.Body.String())
+	}
+
+	// 2. Gzipped POST /api/v2/sync/radio with sinceUnix=tCut (should return ONLY new rows!)
+	incFalse := false
+	reqPayload, _ := json.Marshal(radioSyncRequest{
+		ClientID:         "radiogc",
+		ProtocolVersion:  "1.0",
+		SinceUnix:        tCut.Unix(),
+		IncludePlaylists: &incFalse,
+	})
+	syncReq := httptest.NewRequest(http.MethodPost, "/api/v2/sync/radio", bytes.NewReader(gzipBytes(t, reqPayload)))
+	syncReq.Header.Set("X-Echo-Token", pin)
+	syncReq.Header.Set("Content-Type", "application/json")
+	syncReq.Header.Set("Content-Encoding", "gzip")
+	syncReq.Header.Set("Accept-Encoding", "gzip")
+	syncRec := httptest.NewRecorder()
+	handler.ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("gzip POST /api/v2/sync/radio status=%d body=%s", syncRec.Code, syncRec.Body.String())
+	}
+
+	var resp radioSyncResponse
+	decodeMaybeGzipResponse(t, syncRec, &resp)
+	if len(resp.TrackStats) != 1 || resp.TrackStats[0].TrackID != "new-tk" {
+		t.Fatalf("expected only new-tk in trackStats since %d, got %+v", tCut.Unix(), resp.TrackStats)
+	}
+	if len(resp.TrackAnalysis) != 2 { // new-tk + gz-tk
+		t.Fatalf("expected 2 recent trackAnalysis rows, got %d: %+v", len(resp.TrackAnalysis), resp.TrackAnalysis)
+	}
+	if len(resp.AlbumEditorial) != 1 || resp.AlbumEditorial[0].AlbumKey != "new-alb" {
+		t.Fatalf("expected only new-alb in albumEditorial since %d, got %+v", tCut.Unix(), resp.AlbumEditorial)
+	}
+	if len(resp.ArtistEditorial) != 1 || resp.ArtistEditorial[0].ArtistKey != "new-art" {
+		t.Fatalf("expected only new-art in artistEditorial since %d, got %+v", tCut.Unix(), resp.ArtistEditorial)
+	}
+}
+
+func TestArtworkAndTrackStreamRangeAndHeadSupport(t *testing.T) {
+	srv, store, artCache, musicDir, pin := newTestERSPServer(t)
+	handler := srv.Handler()
+
+	// Create valid 1x1 PNG in artwork cache
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+		0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+		0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	artHash := artCache.Store(tinyPNG)
+	if artHash == "" {
+		t.Fatalf("failed to store test artwork")
+	}
+
+	// HEAD /api/v1/artwork/{hash}
+	hReq := httptest.NewRequest(http.MethodHead, "/api/v1/artwork/"+artHash+"?size=orig", nil)
+	hReq.Header.Set("X-Echo-Token", pin)
+	hRec := httptest.NewRecorder()
+	handler.ServeHTTP(hRec, hReq)
+	if hRec.Code != http.StatusOK || hRec.Header().Get("Accept-Ranges") != "bytes" || hRec.Body.Len() != 0 {
+		t.Fatalf("HEAD artwork failed: status=%d accept-ranges=%q bodyLen=%d", hRec.Code, hRec.Header().Get("Accept-Ranges"), hRec.Body.Len())
+	}
+
+	// Range GET /api/v1/artwork/{hash}
+	rReq := httptest.NewRequest(http.MethodGet, "/api/v1/artwork/"+artHash+"?size=orig", nil)
+	rReq.Header.Set("X-Echo-Token", pin)
+	rReq.Header.Set("Range", "bytes=0-15")
+	rRec := httptest.NewRecorder()
+	handler.ServeHTTP(rRec, rReq)
+	if rRec.Code != http.StatusPartialContent || rRec.Body.Len() != 16 || !strings.HasPrefix(rRec.Header().Get("Content-Range"), "bytes 0-15/") {
+		t.Fatalf("Range artwork failed: status=%d len=%d content-range=%q", rRec.Code, rRec.Body.Len(), rRec.Header().Get("Content-Range"))
+	}
+
+	// Create sample audio file and register TrackRecord
+	relPath := "Artist/Album/test.mp3"
+	fullPath := filepath.Join(musicDir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	audioBytes := bytes.Repeat([]byte("ID3AUDIO"), 64)
+	if err := os.WriteFile(fullPath, audioBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.CommitScanDelta("music", []db.TrackRecord{{
+		TrackKey:     "track-stream-1",
+		LibraryID:    "music",
+		RelativePath: relPath,
+		FileName:     "test.mp3",
+		FileSize:     int64(len(audioBytes)),
+		ModifiedAt:   time.Now().UTC(),
+		Format:       "mp3",
+		Title:        "Test Song",
+		Artist:       "Artist",
+		Album:        "Album",
+		ShardID:      0,
+	}}, nil, 1, int64(len(audioBytes)), 50)
+	if err != nil {
+		t.Fatalf("commit track: %v", err)
+	}
+
+	// Range GET /api/v1/catalog/track/{key}
+	trReq := httptest.NewRequest(http.MethodGet, "/api/v1/catalog/track/track-stream-1", nil)
+	trReq.Header.Set("X-Echo-Token", pin)
+	trReq.Header.Set("Range", "bytes=0-31")
+	trRec := httptest.NewRecorder()
+	handler.ServeHTTP(trRec, trReq)
+	if trRec.Code != http.StatusPartialContent || trRec.Body.Len() != 32 {
+		t.Fatalf("Range stream failed: status=%d len=%d", trRec.Code, trRec.Body.Len())
+	}
+
+	// HEAD /api/v1/catalog/track/{key}?transcode=1
+	thReq := httptest.NewRequest(http.MethodHead, "/api/v1/catalog/track/track-stream-1?transcode=1", nil)
+	thReq.Header.Set("X-Echo-Token", pin)
+	thRec := httptest.NewRecorder()
+	handler.ServeHTTP(thRec, thReq)
+	if thRec.Code != http.StatusOK {
+		t.Fatalf("HEAD transcode failed: status=%d", thRec.Code)
 	}
 }

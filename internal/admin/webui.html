@@ -2223,6 +2223,20 @@
               <div id="cfUnifiedURLs" style="display:flex;flex-direction:column;gap:6px;margin-top:2px;"></div>
             </div>
 
+            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:9px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div class="stat-k" style="color:var(--cyan);">ERSP v1 SYNC CLIENTS &amp; SCAN WEBHOOK</div>
+                <span class="badge dim" id="syncClientsCountBadge">0 CLIENTS</span>
+              </div>
+              <div>
+                <div class="stat-k" style="margin-bottom:3px;">Index Update Webhook URL <span class="mono" style="color:var(--text-3);">(optional · ECHO_SYNC_WEBHOOK_URL)</span></div>
+                <input id="setSyncWebhookURL" class="search-input" placeholder="https://radiograncanaria.com/api/echo-sync/webhook (notified on scan revision bump)" />
+              </div>
+              <div id="syncClientsList" style="display:flex;flex-direction:column;gap:6px;">
+                <div class="mono" style="font-size:11.5px;color:var(--text-3);">No external ERSP v1 sync clients recorded yet.</div>
+              </div>
+            </div>
+
             <details style="padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
               <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-2);display:flex;align-items:center;justify-content:space-between;">
                 <span>Legacy Router UPnP-IGD / NAT-PMP (Optional · Not needed with Cloudflare)</span>
@@ -9654,6 +9668,8 @@ async function loadSettingsForm() {
     document.getElementById("setLidarrKey").value = "";
     document.getElementById("lidarrKeyMask").textContent = s.hasLidarrAPIKey ? `(saved: ${s.lidarrAPIKeyMask})` : "";
     document.getElementById("setLidarrPoll").checked = s.lidarrPollEnabled !== false;
+    const swEl = document.getElementById("setSyncWebhookURL");
+    if (swEl) swEl.value = s.syncWebhookURL || "";
 
     const dj = s.dj || {};
     document.getElementById("setGeminiKey").value = "";
@@ -9872,8 +9888,10 @@ async function refreshRemoteStatus() {
         rows.push(renderUnifiedURLRow("Radio DJ Direct MP3 Stream (VLC · Sonos · Car)", "var(--amber)", set.radioStream));
       }
       if (set.party) rows.push(renderUnifiedURLRow(`Public Party Mode (${rem.publicPartyAccess === "token" ? "URL-Only Secret Link" : rem.publicPartyAccess})`, "var(--magenta)", set.party, rem.publicPartyAccess === "token" ? "party" : ""));
+      if (set.sync) rows.push(renderUnifiedURLRow("ERSP v1 Sync Protocol Handshake (RadioGC / External Sync)", "var(--cyan)", set.sync));
       uWrap.innerHTML = rows.join("");
     }
+    renderSyncClientsList(d.syncClients || []);
     if (window._cfPollTimer) { clearTimeout(window._cfPollTimer); window._cfPollTimer = null; }
     if (cf.enabled && cf.mode !== "token" && !cf.publicBaseURL && !cf.lastError) {
       window._cfPollTimer = setTimeout(() => { refreshRemoteStatus(); }, 2500);
@@ -9922,6 +9940,39 @@ async function refreshRemoteStatus() {
     // DLNA Renderers
     renderDLNARenderersList(document.getElementById("dlnaRenderersList"), d.dlna?.renderers || []);
   } catch (e) {}
+}
+
+function renderSyncClientsList(clients) {
+  const wrap = document.getElementById("syncClientsList");
+  const badge = document.getElementById("syncClientsCountBadge");
+  if (badge) {
+    badge.textContent = `${clients.length} CLIENT${clients.length === 1 ? "" : "S"}`;
+    badge.className = clients.length ? "badge mint" : "badge dim";
+  }
+  if (!wrap) return;
+  if (!clients || !clients.length) {
+    wrap.innerHTML = '<div class="mono" style="font-size:11.5px;color:var(--text-3);">No external ERSP v1 sync clients recorded yet. Connect RadioGC or another ERSP v1 client to <code>/api/v2/sync/radio</code>.</div>';
+    return;
+  }
+  wrap.innerHTML = clients.map(c => {
+    const lastStr = c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleString() : "Unknown";
+    const revs = c.lastLibraryRevisions ? Object.entries(c.lastLibraryRevisions).map(([k, v]) => `${k}:r${v}`).join(", ") : "";
+    return `<div class="track-row" style="grid-template-columns:1fr auto;padding:7px 10px;">
+      <div class="track-main">
+        <div class="track-name" style="font-size:13px;">
+          ${esc(c.clientId || "unknown")}
+          <span class="badge mint" style="margin-left:4px;">ERSP v${esc(c.protocolVersion || "1.0")}</span>
+          <span class="badge dim" style="margin-left:4px;">${c.totalSyncs || 1} syncs</span>
+        </div>
+        <div class="track-artist" style="font-size:11px;">
+          Last sync: ${esc(lastStr)}${c.remoteAddr ? " · " + esc(c.remoteAddr) : ""}${revs ? " · " + esc(revs) : ""}
+        </div>
+      </div>
+      <div class="mono" style="font-size:10.5px;color:var(--text-2);text-align:right;">
+        merged: ${c.mergedTrackStats || 0} stats · ${c.mergedTrackAnalysis || 0} dsp · ${(c.mergedAlbumEditorial || 0) + (c.mergedArtistEditorial || 0)} ed
+      </div>
+    </div>`;
+  }).join("");
 }
 
 function renderDLNARenderersList(container, renderers, preferredChannel = "") {
@@ -10069,6 +10120,7 @@ async function saveServerSettings() {
     normTargetDB: (document.getElementById("setNormTargetDB")?.value || "-14") === "off" ? -14 : (parseFloat(document.getElementById("setNormTargetDB").value) || -14),
     lidarrURL: document.getElementById("setLidarrURL").value.trim(),
     lidarrPollEnabled: document.getElementById("setLidarrPoll").checked,
+    syncWebhookURL: document.getElementById("setSyncWebhookURL")?.value.trim() || "",
     dj: djPayload,
     remote: {
       cloudflareEnabled: document.getElementById("setCFEnabled").checked,

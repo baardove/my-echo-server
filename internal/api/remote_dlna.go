@@ -382,6 +382,10 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if claims.Role == "admin" {
 		out["urls"] = s.buildRemoteURLs(r)
+		if syncClients, err := s.store.ListSyncClients(); err == nil {
+			out["syncClients"] = syncClients
+		}
+		out["syncWebhookURL"] = s.cfg.SyncWebhookURL
 	}
 	if s.broadcast != nil {
 		out["broadcast"] = s.broadcast.Stats()

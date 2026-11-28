@@ -252,7 +252,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, HEAD, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Echo-Token, Accept-Encoding")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Encoding, X-Echo-Token, Accept-Encoding")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -540,6 +540,10 @@ func (s *Server) handleCatalogTrackStream(w http.ResponseWriter, r *http.Request
 		if ffBin, err := exec.LookPath("ffmpeg"); err == nil {
 			w.Header().Set("Content-Type", "audio/mpeg")
 			w.Header().Set("Cache-Control", "no-store")
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			cmd := exec.CommandContext(r.Context(), ffBin,
 				"-v", "error",
 				"-i", fullPath,
@@ -549,6 +553,7 @@ func (s *Server) handleCatalogTrackStream(w http.ResponseWriter, r *http.Request
 				"-f", "mp3",
 				"pipe:1",
 			)
+			cmd.WaitDelay = 2 * time.Second
 			cmd.Stdout = w
 			_ = cmd.Run()
 			return
@@ -572,9 +577,13 @@ func (s *Server) handleArtwork(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Artwork not found"})
 		return
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
+	ct := http.DetectContentType(data)
+	if !strings.HasPrefix(ct, "image/") {
+		ct = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	_, _ = w.Write(data)
+	http.ServeContent(w, r, hash+".jpg", time.Time{}, bytes.NewReader(data))
 }
 
 func (s *Server) handlePartyState(w http.ResponseWriter, r *http.Request) {
@@ -973,6 +982,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			LidarrURL               *string  `json:"lidarrURL"`
 			LidarrAPIKey            *string  `json:"lidarrAPIKey"`
 			LidarrPollEnabled       *bool    `json:"lidarrPollEnabled"`
+			SyncWebhookURL          *string  `json:"syncWebhookURL"`
 			AdvancedAnalysisEnabled *bool    `json:"advancedAnalysisEnabled"`
 			MetadataBackfillModel   *string  `json:"metadataBackfillModel"`
 			AutoMetadataBackfill    *bool    `json:"autoMetadataBackfill"`
@@ -1066,6 +1076,9 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.LidarrPollEnabled != nil {
 			s.cfg.LidarrPollEnabled = *req.LidarrPollEnabled
+		}
+		if req.SyncWebhookURL != nil {
+			s.cfg.SyncWebhookURL = strings.TrimSpace(*req.SyncWebhookURL)
 		}
 		if req.AdvancedAnalysisEnabled != nil {
 			s.cfg.AdvancedAnalysisEnabled = *req.AdvancedAnalysisEnabled
@@ -1246,6 +1259,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		"hasLidarrAPIKey":         strings.TrimSpace(s.cfg.LidarrAPIKey) != "",
 		"lidarrAPIKeyMask":        maskSecret(s.cfg.LidarrAPIKey),
 		"lidarrPollEnabled":       s.cfg.LidarrPollEnabled,
+		"syncWebhookURL":          s.cfg.SyncWebhookURL,
 		"advancedAnalysisEnabled": s.cfg.AdvancedAnalysisEnabled,
 		"metadataBackfillModel":   s.cfg.MetadataBackfillModel,
 		"autoMetadataBackfill":    s.cfg.AutoMetadataBackfill,

@@ -53,10 +53,11 @@ type TrackRecord struct {
 	TrackNumber        *int       `json:"trackNumber,omitempty"`
 	DiscNumber         *int       `json:"discNumber,omitempty"`
 	Year               *int       `json:"year,omitempty"`
-	Genre              *string    `json:"genre,omitempty"`
-	ArtistNationality  *string    `json:"artistNationality,omitempty"`
-	Audience           []string   `json:"audience,omitempty"`
-	Tags               []string   `json:"tags,omitempty"`
+	Genre                *string    `json:"genre,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	Tags                 []string   `json:"tags,omitempty"`
 	Duration           float64    `json:"duration"`
 	SampleRate         *int       `json:"sampleRate,omitempty"`
 	BitDepth           *int       `json:"bitDepth,omitempty"`
@@ -398,6 +399,12 @@ func (s *Store) migrate() error {
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);
+
+	CREATE TABLE IF NOT EXISTS sync_clients (
+		client_id TEXT PRIMARY KEY,
+		last_sync_at INTEGER NOT NULL,
+		json TEXT NOT NULL
+	);
 	`
 	_, err := s.sql.Exec(schema)
 	if err != nil {
@@ -416,6 +423,9 @@ func (s *Store) migrate() error {
 		_, _ = s.sql.Exec(stmt)
 	}
 	if err := s.deduplicatePlaylists(); err != nil {
+		return err
+	}
+	if err := s.sanitizeLegacyNullTrackRows(); err != nil {
 		return err
 	}
 	return nil
@@ -623,6 +633,7 @@ func (s *Store) LoadTracksByLibrary(libraryID string) (map[string]TrackRecord, e
 		}
 		var tr TrackRecord
 		if err := json.Unmarshal([]byte(raw), &tr); err == nil {
+			SanitizeTrackRecord(&tr)
 			out[rel] = tr
 		}
 	}
@@ -646,6 +657,7 @@ func (s *Store) LoadAllTracks() ([]TrackRecord, error) {
 		}
 		var tr TrackRecord
 		if err := json.Unmarshal([]byte(raw), &tr); err == nil {
+			SanitizeTrackRecord(&tr)
 			out = append(out, tr)
 		}
 	}
@@ -669,6 +681,7 @@ func (s *Store) LoadTracksInShard(libraryID string, shardID int) ([]TrackRecord,
 		}
 		var tr TrackRecord
 		if err := json.Unmarshal([]byte(raw), &tr); err == nil {
+			SanitizeTrackRecord(&tr)
 			out = append(out, tr)
 		}
 	}
@@ -688,6 +701,7 @@ func (s *Store) FindTrackByID(id string) (*TrackRecord, error) {
 	if err := json.Unmarshal([]byte(raw), &tr); err != nil {
 		return nil, err
 	}
+	SanitizeTrackRecord(&tr)
 	return &tr, nil
 }
 
@@ -764,6 +778,7 @@ func (s *Store) CommitScanDelta(
 	defer logStmt.Close()
 
 	for _, tr := range upserted {
+		SanitizeTrackRecord(&tr)
 		raw, mErr := json.Marshal(tr)
 		if mErr != nil {
 			return 0, mErr
@@ -888,6 +903,7 @@ func (s *Store) LoadDeltaSince(libraryID string, sinceRev int) (upserted []Track
 		if op == "upsert" && raw.Valid {
 			var tr TrackRecord
 			if json.Unmarshal([]byte(raw.String), &tr) == nil {
+				SanitizeTrackRecord(&tr)
 				finalByKey[key] = state{op: "upsert", relPath: rel, track: &tr}
 			}
 		} else if op == "delete" {
@@ -1133,6 +1149,7 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 		}
 	}()
 	for _, item := range incoming {
+		SanitizeTrackStats(&item)
 		if strings.TrimSpace(item.TrackID) == "" {
 			continue
 		}
@@ -1191,13 +1208,17 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 						item.Audience = cur.Audience
 					}
 				}
-				// Tags: LWW by TagsUpdatedAt, preserving non-empty
+				// Tags: LWW by TagsUpdatedAt, otherwise case-insensitive deduplicated union
 				if timeAfterPtr(cur.TagsUpdatedAt, item.TagsUpdatedAt) {
-					item.Tags = cur.Tags
+					item.Tags = DedupeTagsCaseInsensitive(cur.Tags)
 					item.TagsUpdatedAt = cur.TagsUpdatedAt
-				} else if len(item.Tags) == 0 && len(cur.Tags) > 0 && item.TagsUpdatedAt == nil {
-					item.Tags = cur.Tags
-					item.TagsUpdatedAt = cur.TagsUpdatedAt
+				} else if timeAfterPtr(item.TagsUpdatedAt, cur.TagsUpdatedAt) {
+					item.Tags = DedupeTagsCaseInsensitive(item.Tags)
+				} else {
+					item.Tags = DedupeTagsCaseInsensitive(cur.Tags, item.Tags)
+					if item.TagsUpdatedAt == nil {
+						item.TagsUpdatedAt = cur.TagsUpdatedAt
+					}
 				}
 				if !cur.UpdatedAt.IsZero() && item.UpdatedAt.Before(cur.UpdatedAt) {
 					item.UpdatedAt = cur.UpdatedAt
@@ -1379,6 +1400,7 @@ func (s *Store) MergeAlbumEditorial(incoming []AlbumEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
+		SanitizeAlbumEditorial(&item)
 		key := strings.ToLower(strings.TrimSpace(item.AlbumKey))
 		if key == "" {
 			continue
@@ -1503,6 +1525,7 @@ func (s *Store) MergeArtistEditorial(incoming []ArtistEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
+		SanitizeArtistEditorial(&item)
 		key := strings.ToLower(strings.TrimSpace(item.ArtistKey))
 		if key == "" {
 			continue
@@ -1816,6 +1839,7 @@ func (s *Store) RecordTrackDeltaUpdates(updated []TrackRecord, maxDeltaRevs int)
 }
 
 func normalizeTrackAnalysis(a *TrackAnalysis) {
+	SanitizeTrackAnalysis(a)
 	if a.Tags == nil {
 		a.Tags = []string{}
 	}
