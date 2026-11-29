@@ -1111,9 +1111,16 @@ func (e *Engine) pickTracksForProfile(allTracks []db.TrackRecord, prof *config.D
 	for _, ed := range edList {
 		edByAlb[strings.ToLower(ed.AlbumKey)] = ed
 	}
+	artEdList, _ := e.store.ListArtistEditorial()
+	artEdByKey := make(map[string]db.ArtistEditorial, len(artEdList))
+	for _, aed := range artEdList {
+		artEdByKey[strings.ToLower(strings.TrimSpace(aed.ArtistKey))] = aed
+	}
 	statsList, _ := e.store.ListTrackStats()
 	trackRating := make(map[string]int, len(statsList))
+	statsByID := make(map[string]db.SharedTrackStats, len(statsList))
 	for _, st := range statsList {
+		statsByID[st.TrackID] = st
 		if st.UserRating != nil && *st.UserRating > 0 {
 			trackRating[st.TrackID] = *st.UserRating
 		}
@@ -1131,8 +1138,38 @@ func (e *Engine) pickTracksForProfile(allTracks []db.TrackRecord, prof *config.D
 		if excludeTrackIDs != nil && (excludeTrackIDs[tr.EffectiveID()] || excludeTrackIDs[tr.TrackKey]) {
 			continue
 		}
-		if prof != nil && !MatchesProfile(tr, *prof, analysisMap[tr.TrackKey], edByAlb[strings.ToLower(strings.TrimSpace(tr.Album))], trackRating, albRating) {
-			continue
+		if prof != nil {
+			var stPtr *db.SharedTrackStats
+			if st, ok := statsByID[tr.EffectiveID()]; ok {
+				cp := st
+				stPtr = &cp
+			} else if st, ok := statsByID[tr.TrackKey]; ok {
+				cp := st
+				stPtr = &cp
+			} else if tr.LegacyID != "" {
+				if st, ok := statsByID[tr.LegacyID]; ok {
+					cp := st
+					stPtr = &cp
+				}
+			}
+			var artEd db.ArtistEditorial
+			for _, candidate := range []string{
+				strings.ToLower(strings.TrimSpace(tr.AlbumArtist)),
+				strings.ToLower(strings.TrimSpace(tr.Artist)),
+				editorial.PrimaryArtistKey(tr.AlbumArtist),
+				editorial.PrimaryArtistKey(tr.Artist),
+			} {
+				if candidate == "" {
+					continue
+				}
+				if aed, ok := artEdByKey[candidate]; ok {
+					artEd = aed
+					break
+				}
+			}
+			if !MatchesProfileFull(tr, *prof, analysisMap[tr.TrackKey], edByAlb[strings.ToLower(strings.TrimSpace(tr.Album))], artEd, stPtr, trackRating, albRating) {
+				continue
+			}
 		}
 		pool = append(pool, tr)
 	}
@@ -1163,6 +1200,21 @@ func MatchesProfile(
 	prof config.DJProfile,
 	an db.TrackAnalysis,
 	ed db.AlbumEditorial,
+	trackRating map[string]int,
+	albRating map[string]int,
+) bool {
+	return MatchesProfileFull(tr, prof, an, ed, db.ArtistEditorial{}, nil, trackRating, albRating)
+}
+
+// MatchesProfileFull evaluates whether a track satisfies every constraint on a DJProfile,
+// including artist editorial and track stats overrides for nationality and audience.
+func MatchesProfileFull(
+	tr db.TrackRecord,
+	prof config.DJProfile,
+	an db.TrackAnalysis,
+	ed db.AlbumEditorial,
+	artEd db.ArtistEditorial,
+	st *db.SharedTrackStats,
 	trackRating map[string]int,
 	albRating map[string]int,
 ) bool {
@@ -1370,13 +1422,19 @@ func MatchesProfile(
 	}
 
 	// Star rating check (track rating or album rating fallback)
-	if prof.MinRating > 0 || prof.AvoidMaxRating > 0 {
+	if prof.UnratedOnly || prof.ExactRating > 0 || prof.MinRating > 0 || prof.AvoidMaxRating > 0 {
 		r := trackRating[tr.EffectiveID()]
 		if r == 0 {
 			r = trackRating[tr.TrackKey]
 		}
 		if r == 0 && albRating != nil {
 			r = albRating[strings.ToLower(strings.TrimSpace(tr.Album))]
+		}
+		if prof.UnratedOnly && r != 0 {
+			return false
+		}
+		if prof.ExactRating > 0 && r != prof.ExactRating {
+			return false
 		}
 		if prof.MinRating > 0 && r < prof.MinRating {
 			return false
@@ -1385,6 +1443,129 @@ func MatchesProfile(
 		if prof.AvoidMaxRating > 0 && r > 0 && r <= prof.AvoidMaxRating {
 			return false
 		}
+	}
+
+	// Nationality & Audience check
+	if len(prof.Nationalities) > 0 || len(prof.Audiences) > 0 {
+		var stNat *string
+		var stAud []string
+		if st != nil {
+			stNat = st.ArtistNationality
+			stAud = st.Audience
+		}
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			stNat, stAud,
+			tr.ArtistNationality, tr.Audience,
+			ed.ArtistNationality, ed.Audience, ed.ArtistSummary, nil,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		if len(prof.Nationalities) > 0 {
+			hit := false
+			for _, want := range prof.Nationalities {
+				w := strings.TrimSpace(want)
+				if w == "" {
+					continue
+				}
+				if strings.EqualFold(w, "__none__") || strings.EqualFold(w, "unset") || strings.EqualFold(w, "unknown") {
+					if nat == "" {
+						hit = true
+						break
+					}
+					continue
+				}
+				norm := editorial.NormalizeNationality(w)
+				if norm == "" {
+					norm = w
+				}
+				if strings.EqualFold(nat, norm) || strings.EqualFold(nat, w) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				return false
+			}
+		}
+		if len(prof.Audiences) > 0 {
+			hit := false
+			for _, want := range prof.Audiences {
+				w := strings.TrimSpace(want)
+				if w == "" {
+					continue
+				}
+				if strings.EqualFold(w, "__none__") || strings.EqualFold(w, "unset") || strings.EqualFold(w, "unknown") {
+					if len(aud) == 0 {
+						hit = true
+						break
+					}
+					continue
+				}
+				norm := editorial.NormalizeNationality(w)
+				if norm == "" {
+					norm = w
+				}
+				for _, a := range aud {
+					if strings.EqualFold(a, norm) || strings.EqualFold(a, w) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+			}
+			if !hit {
+				return false
+			}
+		}
+	}
+
+	// Audio Format / Quality tier check
+	if len(prof.Formats) > 0 {
+		fmtL := strings.ToLower(strings.TrimSpace(tr.Format))
+		isHiRes := fmtL == "dsf" || fmtL == "dff" ||
+			(tr.BitDepth != nil && *tr.BitDepth >= 24) ||
+			(tr.SampleRate != nil && *tr.SampleRate >= 88200)
+		isLossless := fmtL == "flac" || fmtL == "alac" || fmtL == "wav" || fmtL == "aiff" || fmtL == "aif" ||
+			fmtL == "dsf" || fmtL == "dff" || fmtL == "ape" || fmtL == "wv" || fmtL == "pcm"
+		hit := false
+		for _, want := range prof.Formats {
+			w := strings.ToLower(strings.TrimSpace(want))
+			switch w {
+			case "":
+				continue
+			case "hires", "hi-res":
+				if isHiRes {
+					hit = true
+				}
+			case "lossless":
+				if isLossless {
+					hit = true
+				}
+			case "lossy":
+				if fmtL != "" && !isLossless {
+					hit = true
+				}
+			default:
+				if fmtL == w {
+					hit = true
+				}
+			}
+			if hit {
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+
+	// Track duration (length) check
+	if prof.MinDuration > 0 && (tr.Duration <= 0 || tr.Duration < prof.MinDuration) {
+		return false
+	}
+	if prof.MaxDuration > 0 && (tr.Duration <= 0 || tr.Duration > prof.MaxDuration) {
+		return false
 	}
 
 	// BPM range check (if track is analyzed, enforce range; if unanalyzed and BPM range is strict, allow only if no genres/eras specified? Better: if BPM filter is set, require matching BPM when analyzed; if zero tracks analyzed yet, still allow fallback? No: enforce strictly when BPM > 0, and skip unanalyzed only when BPM filter is explicitly set AND analyzed tracks exist)

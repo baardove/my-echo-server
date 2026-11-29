@@ -501,6 +501,44 @@
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     padding: 8px 12px; margin-bottom: 10px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    transition: padding 0.14s ease, border-color 0.14s ease;
+  }
+  .focused-pl-bar.collapsed {
+    padding: 5px 10px;
+    flex-wrap: nowrap;
+    cursor: pointer;
+  }
+  .focused-pl-bar.collapsed:hover {
+    border-color: var(--border-strong);
+  }
+  .focused-pl-toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: none; background: transparent; padding: 2px 5px; margin: -2px -5px;
+    color: var(--cyan); cursor: pointer; border-radius: 4px; flex: none;
+  }
+  .focused-pl-toggle:hover {
+    background: rgba(0, 229, 255, 0.1);
+  }
+  .focused-pl-chev {
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--text-3); transition: transform 0.15s ease;
+  }
+  .focused-pl-bar.collapsed .focused-pl-chev {
+    transform: rotate(-90deg);
+  }
+  .focused-pl-collapsed-summary {
+    display: none; align-items: center; gap: 6px; min-width: 0; flex: 1;
+    font-size: 12px; font-weight: 700; color: var(--text-2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .focused-pl-bar.collapsed .focused-pl-collapsed-summary {
+    display: inline-flex;
+  }
+  .focused-pl-body {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0;
+  }
+  .focused-pl-bar.collapsed .focused-pl-body {
+    display: none !important;
   }
   .focused-pl-bar .focused-pl-label {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -1283,9 +1321,31 @@
   .adv-panel {
     background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px;
     padding: 10px 12px; margin-bottom: 10px;
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
     gap: 8px; align-items: end;
   }
+  .adv-kebab-wrap {
+    position: relative; display: inline-flex;
+  }
+  .adv-kebab-btn {
+    padding: 5px 8px; min-width: 30px; justify-content: center;
+  }
+  .adv-kebab-menu {
+    min-width: 230px; max-height: 360px; padding: 5px;
+  }
+  .adv-kebab-item {
+    border: none; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600;
+    padding: 7px 9px; border-radius: 4px; text-align: left; cursor: pointer;
+    display: flex; align-items: center; gap: 8px; white-space: nowrap; width: 100%;
+  }
+  .adv-kebab-item:hover { background: rgba(255,255,255,0.08); }
+  .adv-kebab-sep { height: 1px; background: var(--border); margin: 4px 2px; }
+  .adv-kebab-toggle {
+    display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 4px;
+    font-size: 12px; font-weight: 600; color: var(--text-2); cursor: pointer; user-select: none; white-space: nowrap;
+  }
+  .adv-kebab-toggle:hover { background: rgba(255,255,255,0.06); color: var(--text); }
+  .rating-dd-foot.disabled { opacity: 0.42; pointer-events: none; }
   /* Compact Rating Dropdown with Allow Unrated footer inside menu */
   .rating-dd { position: relative; width: 100%; }
   .rating-dd-btn {
@@ -1614,7 +1674,7 @@
         <div class="search-wrap">
           <input id="libSearch" class="search-input" type="search" placeholder="Search tracks, albums, artists... (supports artist:, genre:, tag:, stars:4, -live)" oninput="onLibrarySearchInput()" />
         </div>
-        <button class="btn btn-dim btn-sm" id="advToggleBtn" onclick="toggleAdvancedSearch()" title="Advanced Search (Stars, Genre, Tags, BPM)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg> Filters</button>
+        <button class="btn btn-dim btn-sm" id="advToggleBtn" onclick="toggleAdvancedSearch()" title="Advanced Search (Rating, Era, Genre, Tags, Nationality, Audience, Format, BPM, Length)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg> Filters</button>
         <button class="btn btn-cyan btn-sm" onclick="generateRandomQueue()" title="Build & play a fresh random queue (honors active filters)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg> Random Queue</button>
         <div class="chip-group" id="libViewChips">
           <button class="chip active" data-view="albums" onclick="setLibSubView('albums', this)">Albums</button>
@@ -1630,7 +1690,7 @@
         </div>
       </div>
 
-      <!-- ADVANCED SEARCH BAR (Profile Preset, Stars, Era, Genre, Tags, BPM) -->
+      <!-- ADVANCED SEARCH BAR (Profile Preset, Rating, Era, Genre, Tags, Nationality, Audience, Format, BPM, Length) -->
       <div id="advSearchPanel" class="adv-panel hidden">
         <div>
           <div class="stat-k" style="margin-bottom:4px;">Apply DJ Profile</div>
@@ -1639,7 +1699,7 @@
           </select>
         </div>
         <div>
-          <div class="stat-k" style="margin-bottom:4px;">Minimum Star Rating</div>
+          <div class="stat-k" style="margin-bottom:4px;">Star Rating</div>
           <div class="rating-dd" id="fltRatingDD">
             <input type="hidden" id="fltMinRating" value="0" />
             <button type="button" class="search-input rating-dd-btn" id="fltRatingBtn" onclick="toggleRatingDD('flt', event)">
@@ -1648,14 +1708,23 @@
             </button>
             <div class="rating-dd-menu hidden" id="fltRatingMenu" onclick="event.stopPropagation()">
               <button type="button" class="rating-dd-opt active" data-val="0" onclick="pickRatingDD('flt','0')">Any Rating</button>
-              <button type="button" class="rating-dd-opt" data-val="1" onclick="pickRatingDD('flt','1')">★ 1+ Star</button>
+              <div class="rating-dd-group">Status</div>
+              <button type="button" class="rating-dd-opt" data-val="unrated" onclick="pickRatingDD('flt','unrated')">Unrated Only</button>
+              <button type="button" class="rating-dd-opt" data-val="rated" onclick="pickRatingDD('flt','rated')">★ Rated Only (1–5★)</button>
+              <div class="rating-dd-group">Minimum</div>
               <button type="button" class="rating-dd-opt" data-val="2" onclick="pickRatingDD('flt','2')">★★ 2+ Stars</button>
               <button type="button" class="rating-dd-opt" data-val="3" onclick="pickRatingDD('flt','3')">★★★ 3+ Stars</button>
               <button type="button" class="rating-dd-opt" data-val="4" onclick="pickRatingDD('flt','4')">★★★★ 4+ Stars</button>
               <button type="button" class="rating-dd-opt" data-val="5" onclick="pickRatingDD('flt','5')">★★★★★ 5 Stars Only</button>
-              <label class="rating-dd-foot">
+              <div class="rating-dd-group">Exact Rating</div>
+              <button type="button" class="rating-dd-opt" data-val="exact:1" onclick="pickRatingDD('flt','exact:1')">★ Exactly 1 Star</button>
+              <button type="button" class="rating-dd-opt" data-val="exact:2" onclick="pickRatingDD('flt','exact:2')">★★ Exactly 2 Stars</button>
+              <button type="button" class="rating-dd-opt" data-val="exact:3" onclick="pickRatingDD('flt','exact:3')">★★★ Exactly 3 Stars</button>
+              <button type="button" class="rating-dd-opt" data-val="exact:4" onclick="pickRatingDD('flt','exact:4')">★★★★ Exactly 4 Stars</button>
+              <button type="button" class="rating-dd-opt" data-val="exact:5" onclick="pickRatingDD('flt','exact:5')">★★★★★ Exactly 5 Stars</button>
+              <label class="rating-dd-foot" id="fltAllowUnratedWrap">
                 <input type="checkbox" id="fltAllowUnrated" checked onchange="syncRatingDDLabel('flt');onAdvFilterChange()" />
-                Allow unrated
+                Allow unrated (with Minimum)
               </label>
             </div>
           </div>
@@ -1687,41 +1756,100 @@
           </select>
         </div>
         <div>
+          <div class="stat-k" style="margin-bottom:4px;">Nationality</div>
+          <select id="fltNationality" class="search-input" onchange="onAdvFilterChange()">
+            <option value="">All Nationalities</option>
+            <option value="__none__">Unset / Unknown</option>
+          </select>
+        </div>
+        <div>
+          <div class="stat-k" style="margin-bottom:4px;">Audience</div>
+          <select id="fltAudience" class="search-input" onchange="onAdvFilterChange()">
+            <option value="">All Audiences</option>
+            <option value="__none__">Unset / Unknown</option>
+          </select>
+        </div>
+        <div>
+          <div class="stat-k" style="margin-bottom:4px;">Format</div>
+          <select id="fltFormat" class="search-input" onchange="onAdvFilterChange()">
+            <option value="">All Formats</option>
+            <optgroup label="Quality">
+              <option value="hires">Hi-Res (24-bit / DSD)</option>
+              <option value="lossless">Lossless</option>
+              <option value="lossy">Lossy</option>
+            </optgroup>
+          </select>
+        </div>
+        <div>
           <div class="stat-k" style="margin-bottom:4px;">BPM Speed</div>
           <div style="display:flex;gap:6px;">
             <input id="fltBPMMin" class="search-input" type="number" min="40" max="220" placeholder="Min" onchange="onAdvFilterChange()" />
             <input id="fltBPMMax" class="search-input" type="number" min="40" max="220" placeholder="Max" onchange="onAdvFilterChange()" />
           </div>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;grid-column:1/-1;">
-          <button class="btn btn-amber btn-sm" onclick="startDJFromCurrentFilter()" title="Launch live infinite DJ Radio using this filter"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg> Start DJ Radio From Filter</button>
-          <button class="btn btn-cyan btn-sm" onclick="appendFilteredToDJ()" title="Add matching songs into the active DJ Radio playlist"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Filtered to DJ Queue</button>
-          <button class="btn btn-dim btn-sm" onclick="saveCurrentFilterAsProfile()" title="Save this filter as a reusable DJ Radio Profile"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Save as DJ Profile</button>
+        <div>
+          <div class="stat-k" style="margin-bottom:4px;">Length (From / To)</div>
+          <div style="display:flex;gap:6px;">
+            <input id="fltDurationMin" class="search-input" type="text" inputmode="numeric" placeholder="From (2:00)" title="Minimum track length — enter mm:ss (e.g. 2:30) or seconds (e.g. 150)" onchange="onAdvFilterChange()" onkeydown="if(event.key==='Enter')onAdvFilterChange()" />
+            <input id="fltDurationMax" class="search-input" type="text" inputmode="numeric" placeholder="To (5:00)" title="Maximum track length — enter mm:ss (e.g. 5:00) or seconds (e.g. 300)" onchange="onAdvFilterChange()" onkeydown="if(event.key==='Enter')onAdvFilterChange()" />
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center;grid-column:1/-1;">
+          <div class="adv-kebab-wrap" id="advActionsWrap">
+            <button type="button" class="btn btn-dim btn-sm adv-kebab-btn" id="advActionsMenuBtn" onclick="toggleAdvActionsMenu(event)" title="DJ Radio &amp; Filter Actions" aria-label="Filter actions menu" aria-haspopup="true" aria-expanded="false">
+              <svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+            </button>
+            <div class="rating-dd-menu align-right adv-kebab-menu hidden" id="advActionsMenu" onclick="event.stopPropagation()">
+              <button type="button" class="adv-kebab-item" onclick="closeAdvActionsMenu();startDJFromCurrentFilter()">
+                <svg class="ico" style="color:var(--amber);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                <span>Start DJ Radio From Filter</span>
+              </button>
+              <button type="button" class="adv-kebab-item" onclick="closeAdvActionsMenu();appendFilteredToDJ()">
+                <svg class="ico" style="color:var(--cyan);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Add Filtered to DJ Queue</span>
+              </button>
+              <button type="button" class="adv-kebab-item" onclick="closeAdvActionsMenu();saveCurrentFilterAsProfile()">
+                <svg class="ico" style="color:var(--text-2);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                <span>Save as DJ Profile</span>
+              </button>
+              <div class="adv-kebab-sep"></div>
+              <label class="adv-kebab-toggle" title="When unchecked (default), clicking Play in Library plays directly in the Hi-Fi Player instead of routing through DJ Radio">
+                <input type="checkbox" id="advPlayViaDJCheck" onchange="setLibraryPlayViaDJ(this.checked)" />
+                <span>Play Library clicks via DJ Radio</span>
+              </label>
+            </div>
+          </div>
           <button class="btn btn-dim btn-sm" onclick="clearAdvancedFilters()">Reset</button>
         </div>
       </div>
 
-      <div class="focused-pl-bar" id="focusedPlaylistBar">
-        <span class="focused-pl-label">FOCUSED PLAYLIST (+PL)</span>
-        <div class="pl-picker" id="focusedPlaylistPicker">
-          <button type="button" class="search-input echo-dd-btn pl-picker-btn" id="focusedPlaylistBtn" onclick="toggleFocusedPlaylistPicker(event)" aria-haspopup="listbox" aria-expanded="false" title="Search &amp; select which playlist the +PL button on every track targets">
-            <span class="echo-dd-lbl" id="focusedPlaylistBtnLabel">No playlists yet</span>
-            <span class="echo-dd-chev"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span>
-          </button>
-          <div class="rating-dd-menu pl-picker-menu hidden" id="focusedPlaylistMenu" onclick="event.stopPropagation()">
-            <div class="pl-picker-search-wrap">
-              <input type="text" id="focusedPlaylistSearch" class="search-input pl-picker-search" placeholder="Search playlists…" autocomplete="off" spellcheck="false" oninput="onFocusedPlaylistSearchInput()" onkeydown="onFocusedPlaylistSearchKeydown(event)" />
-              <button type="button" class="icon-btn hidden" id="focusedPlaylistSearchClear" onclick="clearFocusedPlaylistSearch()" title="Clear search" style="width:24px;height:24px;flex:none;">×</button>
+      <div class="focused-pl-bar" id="focusedPlaylistBar" onclick="onFocusedPlaylistBarClick(event)">
+        <button type="button" class="focused-pl-toggle" id="focusedPlaylistCollapseBtn" onclick="toggleFocusedPlaylistBar(event)" aria-expanded="true" title="Collapse Focused Playlist bar">
+          <span class="focused-pl-chev"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span>
+          <span class="focused-pl-label">FOCUSED PLAYLIST (+PL)</span>
+        </button>
+        <span class="focused-pl-collapsed-summary" id="focusedPlaylistCollapsedSummary"></span>
+        <div class="focused-pl-body" id="focusedPlaylistBody">
+          <div class="pl-picker" id="focusedPlaylistPicker">
+            <button type="button" class="search-input echo-dd-btn pl-picker-btn" id="focusedPlaylistBtn" onclick="toggleFocusedPlaylistPicker(event)" aria-haspopup="listbox" aria-expanded="false" title="Search &amp; select which playlist the +PL button on every track targets">
+              <span class="echo-dd-lbl" id="focusedPlaylistBtnLabel">No playlists yet</span>
+              <span class="echo-dd-chev"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span>
+            </button>
+            <div class="rating-dd-menu pl-picker-menu hidden" id="focusedPlaylistMenu" onclick="event.stopPropagation()">
+              <div class="pl-picker-search-wrap">
+                <input type="text" id="focusedPlaylistSearch" class="search-input pl-picker-search" placeholder="Search playlists…" autocomplete="off" spellcheck="false" oninput="onFocusedPlaylistSearchInput()" onkeydown="onFocusedPlaylistSearchKeydown(event)" />
+                <button type="button" class="icon-btn hidden" id="focusedPlaylistSearchClear" onclick="clearFocusedPlaylistSearch()" title="Clear search" style="width:24px;height:24px;flex:none;">×</button>
+              </div>
+              <div class="pl-picker-count mono" id="focusedPlaylistPickerCount"></div>
+              <div class="pl-picker-list" id="focusedPlaylistList" role="listbox"></div>
             </div>
-            <div class="pl-picker-count mono" id="focusedPlaylistPickerCount"></div>
-            <div class="pl-picker-list" id="focusedPlaylistList" role="listbox"></div>
           </div>
-        </div>
-        <span class="mono" id="focusedPlaylistMeta" style="font-size:11px;color:var(--text-3);"></span>
-        <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <button class="btn btn-dim btn-sm hidden" id="focusedPlaylistOpenBtn" onclick="openFocusedPlaylist()" title="Open the currently focused playlist">Open</button>
-          <button class="btn btn-cyan btn-sm" onclick="openCreatePlaylistModal()" title="Create a new playlist">+ New Playlist</button>
-          <button class="btn btn-mint btn-sm" onclick="openSpotifyImportModal()" title="Import a public Spotify playlist by URL (retains missing tracks &amp; supports Lidarr auto-search)">Import Spotify</button>
+          <span class="mono" id="focusedPlaylistMeta" style="font-size:11px;color:var(--text-3);"></span>
+          <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-dim btn-sm hidden" id="focusedPlaylistOpenBtn" onclick="openFocusedPlaylist()" title="Open the currently focused playlist">Open</button>
+            <button class="btn btn-cyan btn-sm" onclick="openCreatePlaylistModal()" title="Create a new playlist">+ New Playlist</button>
+            <button class="btn btn-mint btn-sm" onclick="openSpotifyImportModal()" title="Import a public Spotify playlist by URL (retains missing tracks &amp; supports Lidarr auto-search)">Import Spotify</button>
+          </div>
         </div>
       </div>
 
@@ -1777,6 +1905,10 @@
           <button class="btn btn-dim btn-sm" id="djDuplicateProfileBtn" onclick="duplicateActiveDJProfile()" title="Duplicate the active DJ profile into a new editable copy"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Duplicate</button>
           <button class="btn btn-mint btn-sm" id="djNewProfileBtn" onclick="openProfileEditorModal(null)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> New Profile</button>
           <button class="btn btn-dim btn-sm" id="djProfilesToggleBtn" onclick="toggleDJProfilesPanel()">All Profiles</button>
+          <label class="chip" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11.5px;" title="When enabled, clicking Play on tracks in Library routes them into the active DJ Radio queue instead of switching to the normal Hi-Fi Player">
+            <input type="checkbox" id="djRouteLibraryPlayCheck" onchange="setLibraryPlayViaDJ(this.checked)" />
+            <span>Library Play → DJ</span>
+          </label>
           <span style="flex:1;"></span>
           <button class="btn btn-dim btn-sm" id="djLidarrFreshBtn" onclick="createDJSession('lidarr')"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg> Fresh from Lidarr</button>
           <button class="btn btn-dim btn-sm" onclick="createDJFromCurrentQueue()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/></svg> From Browser Queue</button>
@@ -3244,18 +3376,43 @@ function toggleNowPlayingSidebar() {
 
 // Advanced Search & Persistence State
 const PERSIST_KEY = "echo_web_state_v1";
+const LIBRARY_PLAY_VIA_DJ_KEY = "echo_library_play_via_dj";
+let libraryPlayViaDJ = localStorage.getItem(LIBRARY_PLAY_VIA_DJ_KEY) === "1";
 let advOpen = false;
 let advMinRating = 0;
 let advAvoidMaxRating = 0;
+let advExactRating = 0;
+let advUnratedOnly = false;
 let advEra = "";
 let advGenre = "";
 let advTag = "";
+let advNationality = "";
+let advAudience = "";
+let advFormat = "";
 let advBPMMin = "";
 let advBPMMax = "";
+let advDurationMin = "";
+let advDurationMax = "";
 let djProfiles = [];
 let lastPersistSaveTs = 0;
 let pendingRestoreResume = null; // { timeSec, wasPlaying, title }
 let djPendingTrackAfterIntro = null; // Used when vocalStartSec < 3.5s so DJ doesn't talk over immediate singing!
+
+function syncLibraryPlayViaDJUI() {
+  const c1 = document.getElementById("advPlayViaDJCheck");
+  const c2 = document.getElementById("djRouteLibraryPlayCheck");
+  if (c1) c1.checked = !!libraryPlayViaDJ;
+  if (c2) c2.checked = !!libraryPlayViaDJ;
+}
+
+function setLibraryPlayViaDJ(enabled) {
+  libraryPlayViaDJ = !!enabled;
+  try { localStorage.setItem(LIBRARY_PLAY_VIA_DJ_KEY, libraryPlayViaDJ ? "1" : "0"); } catch (e) {}
+  syncLibraryPlayViaDJUI();
+  showToast(libraryPlayViaDJ
+    ? "Library Play will now route into active DJ Radio queue"
+    : "Library Play will play directly in Hi-Fi Player");
+}
 
 function savePersistentState(force = false) {
   const now = Date.now();
@@ -3273,11 +3430,18 @@ function savePersistentState(force = false) {
       advOpen,
       advMinRating,
       advAvoidMaxRating,
+      advExactRating,
+      advUnratedOnly,
       advEra,
       advGenre,
       advTag,
+      advNationality,
+      advAudience,
+      advFormat,
       advBPMMin,
       advBPMMax,
+      advDurationMin,
+      advDurationMax,
       masterVolume,
       isShuffled,
       playbackMode,
@@ -3339,6 +3503,44 @@ async function setStarRating(kind, id, starClicked, currentVal) {
 }
 
 // --- Advanced Search & Random Queue ---
+function closeAdvActionsMenu() {
+  const menu = document.getElementById("advActionsMenu");
+  const btn = document.getElementById("advActionsMenuBtn");
+  if (menu) menu.classList.add("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+function toggleAdvActionsMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById("advActionsMenu");
+  const btn = document.getElementById("advActionsMenuBtn");
+  if (!menu) return;
+  const wasHidden = menu.classList.contains("hidden");
+  document.querySelectorAll(".rating-dd-menu").forEach(m => m.classList.add("hidden"));
+  if (wasHidden) {
+    syncLibraryPlayViaDJUI();
+    menu.classList.remove("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+  } else {
+    closeAdvActionsMenu();
+  }
+}
+function parseFilterDurationInput(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return 0;
+  if (s.includes(":")) {
+    const parts = s.split(":").map(x => parseFloat(x.trim()));
+    if (parts.some(n => !isFinite(n) || n < 0)) return 0;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+  const mMatch = s.match(/^(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/);
+  if (mMatch && (mMatch[1] || mMatch[2])) {
+    return (parseFloat(mMatch[1] || "0") * 60) + parseFloat(mMatch[2] || "0");
+  }
+  const n = parseFloat(s);
+  return isFinite(n) && n > 0 ? n : 0;
+}
 function toggleAdvancedSearch() {
   advOpen = !advOpen;
   document.getElementById("advSearchPanel").classList.toggle("hidden", !advOpen);
@@ -3347,35 +3549,68 @@ function toggleAdvancedSearch() {
   savePersistentState(true);
 }
 function hasActiveAdvFilters() {
-  return advMinRating > 0 || advAvoidMaxRating > 0 || !!advEra || !!advGenre || !!advTag || !!advBPMMin || !!advBPMMax;
+  return advMinRating > 0 || advAvoidMaxRating > 0 || advExactRating > 0 || advUnratedOnly ||
+    !!advEra || !!advGenre || !!advTag || !!advNationality || !!advAudience || !!advFormat ||
+    !!advBPMMin || !!advBPMMax || !!advDurationMin || !!advDurationMax;
 }
-function ratingRuleFromInputs(starsRaw, allowUnrated) {
-  const stars = parseInt(String(starsRaw || "0"), 10) || 0;
-  if (stars <= 0) return { minRating: 0, avoidMaxRating: 0 };
+function ratingRuleFromInputs(rawVal, allowUnrated) {
+  const v = String(rawVal || "0").trim().toLowerCase();
+  if (!v || v === "0") return { minRating: 0, avoidMaxRating: 0, exactRating: 0, unratedOnly: false };
+  if (v === "unrated") return { minRating: 0, avoidMaxRating: 0, exactRating: 0, unratedOnly: true };
+  if (v === "rated") return { minRating: 1, avoidMaxRating: 0, exactRating: 0, unratedOnly: false };
+  if (v.startsWith("exact:")) {
+    const exact = Math.max(1, Math.min(5, parseInt(v.slice(6), 10) || 0));
+    return { minRating: 0, avoidMaxRating: 0, exactRating: exact, unratedOnly: false };
+  }
+  const stars = parseInt(v, 10) || 0;
+  if (stars <= 0) return { minRating: 0, avoidMaxRating: 0, exactRating: 0, unratedOnly: false };
+  if (stars === 1) return { minRating: 1, avoidMaxRating: 0, exactRating: 0, unratedOnly: false };
   if (allowUnrated) {
     // Allow unrated (0) + tracks rated >= stars (i.e. exclude rated tracks 1..(stars-1))
-    return { minRating: 0, avoidMaxRating: Math.max(0, stars - 1) };
+    return { minRating: 0, avoidMaxRating: Math.max(0, stars - 1), exactRating: 0, unratedOnly: false };
   }
-  return { minRating: stars, avoidMaxRating: 0 };
+  return { minRating: stars, avoidMaxRating: 0, exactRating: 0, unratedOnly: false };
 }
-function ratingInputsFromRule(minRating, avoidMaxRating) {
+function ratingInputsFromRule(minRating, avoidMaxRating, exactRating = 0, unratedOnly = false) {
+  if (unratedOnly) {
+    return { stars: "unrated", allowUnrated: false };
+  }
+  if (exactRating > 0) {
+    return { stars: "exact:" + Math.max(1, Math.min(5, exactRating)), allowUnrated: false };
+  }
   if (avoidMaxRating > 0) {
     return { stars: String(Math.min(5, avoidMaxRating + 1)), allowUnrated: true };
   }
-  if (minRating > 0) {
+  if (minRating === 1) {
+    return { stars: "rated", allowUnrated: false };
+  }
+  if (minRating > 1) {
     return { stars: String(Math.min(5, minRating)), allowUnrated: false };
   }
   return { stars: "0", allowUnrated: true };
 }
 function ratingLabelText(starsStr, allowUnrated) {
-  const n = parseInt(String(starsStr || "0"), 10) || 0;
+  const v = String(starsStr || "0").trim().toLowerCase();
+  if (!v || v === "0") return "Any Rating";
+  if (v === "unrated") return "Unrated Only";
+  if (v === "rated" || v === "1") return "★ Rated (1–5★)";
+  if (v.startsWith("exact:")) {
+    const n = Math.max(1, Math.min(5, parseInt(v.slice(6), 10) || 1));
+    return `= ${"★".repeat(n)} (${n}★)`;
+  }
+  const n = parseInt(v, 10) || 0;
   if (n <= 0) return "Any Rating";
   const base = `${"★".repeat(n)} ${n}${n < 5 ? "+" : ""}`;
   return allowUnrated ? `${base} (+unrated)` : base;
 }
 function syncRatingDDLabel(prefix) {
   const val = document.getElementById(prefix + "MinRating")?.value || "0";
-  const allow = !!document.getElementById(prefix + "AllowUnrated")?.checked;
+  const allowEl = document.getElementById(prefix + "AllowUnrated");
+  const allowWrap = document.getElementById(prefix + "AllowUnratedWrap");
+  const allow = !!allowEl?.checked;
+  const isMinMode = ["2", "3", "4", "5"].includes(String(val));
+  if (allowWrap) allowWrap.classList.toggle("disabled", !isMinMode);
+  if (allowEl) allowEl.disabled = !isMinMode;
   const lbl = document.getElementById(prefix + "RatingLabel");
   if (lbl) lbl.textContent = ratingLabelText(val, allow);
   document.querySelectorAll(`#${prefix}RatingMenu .rating-dd-opt`).forEach(b => {
@@ -3388,7 +3623,10 @@ function toggleRatingDD(prefix, ev) {
   if (!menu) return;
   const wasHidden = menu.classList.contains("hidden");
   document.querySelectorAll(".rating-dd-menu").forEach(m => m.classList.add("hidden"));
-  if (wasHidden) menu.classList.remove("hidden");
+  if (wasHidden) {
+    syncRatingDDLabel(prefix);
+    menu.classList.remove("hidden");
+  }
 }
 function pickRatingDD(prefix, val) {
   const inp = document.getElementById(prefix + "MinRating");
@@ -3399,19 +3637,21 @@ function pickRatingDD(prefix, val) {
 }
 document.addEventListener("click", () => {
   document.querySelectorAll(".rating-dd-menu").forEach(m => m.classList.add("hidden"));
+  closeAdvActionsMenu();
   closeFocusedPlaylistPicker(false);
   closeHeaderMenu();
   closeTrackContextMenu();
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
+    closeAdvActionsMenu();
     closeFocusedPlaylistPicker(false);
     closeTrackContextMenu();
   }
 });
 
-function setFilterRatingInputs(minRating, avoidMaxRating) {
-  const v = ratingInputsFromRule(minRating, avoidMaxRating);
+function setFilterRatingInputs(minRating, avoidMaxRating, exactRating = 0, unratedOnly = false) {
+  const v = ratingInputsFromRule(minRating, avoidMaxRating, exactRating, unratedOnly);
   const sel = document.getElementById("fltMinRating");
   const chk = document.getElementById("fltAllowUnrated");
   if (sel) sel.value = v.stars;
@@ -3425,11 +3665,18 @@ function onAdvFilterChange() {
   );
   advMinRating = r.minRating;
   advAvoidMaxRating = r.avoidMaxRating;
+  advExactRating = r.exactRating;
+  advUnratedOnly = r.unratedOnly;
   advEra = document.getElementById("fltEra").value;
   advGenre = document.getElementById("fltGenre").value;
   advTag = document.getElementById("fltTag").value;
+  advNationality = document.getElementById("fltNationality")?.value || "";
+  advAudience = document.getElementById("fltAudience")?.value || "";
+  advFormat = document.getElementById("fltFormat")?.value || "";
   advBPMMin = document.getElementById("fltBPMMin").value.trim();
   advBPMMax = document.getElementById("fltBPMMax").value.trim();
+  advDurationMin = (document.getElementById("fltDurationMin")?.value || "").trim();
+  advDurationMax = (document.getElementById("fltDurationMax")?.value || "").trim();
   document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen || hasActiveAdvFilters());
   libOffset = 0;
   loadLibrary(false);
@@ -3437,14 +3684,21 @@ function onAdvFilterChange() {
   syncBrowserURL({ replace: true });
 }
 function clearAdvancedFilters() {
-  advMinRating = 0; advAvoidMaxRating = 0; advEra = ""; advGenre = ""; advTag = ""; advBPMMin = ""; advBPMMax = "";
+  advMinRating = 0; advAvoidMaxRating = 0; advExactRating = 0; advUnratedOnly = false;
+  advEra = ""; advGenre = ""; advTag = ""; advNationality = ""; advAudience = ""; advFormat = "";
+  advBPMMin = ""; advBPMMax = ""; advDurationMin = ""; advDurationMax = "";
   document.getElementById("fltProfilePreset").value = "";
-  setFilterRatingInputs(0, 0);
+  setFilterRatingInputs(0, 0, 0, false);
   document.getElementById("fltEra").value = "";
   document.getElementById("fltGenre").value = "";
   document.getElementById("fltTag").value = "";
+  if (document.getElementById("fltNationality")) document.getElementById("fltNationality").value = "";
+  if (document.getElementById("fltAudience")) document.getElementById("fltAudience").value = "";
+  if (document.getElementById("fltFormat")) document.getElementById("fltFormat").value = "";
   document.getElementById("fltBPMMin").value = "";
   document.getElementById("fltBPMMax").value = "";
+  if (document.getElementById("fltDurationMin")) document.getElementById("fltDurationMin").value = "";
+  if (document.getElementById("fltDurationMax")) document.getElementById("fltDurationMax").value = "";
   document.getElementById("libSearch").value = "";
   document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen);
   libOffset = 0;
@@ -3456,13 +3710,20 @@ function buildFilterQueryString() {
   const parts = [];
   const q = document.getElementById("libSearch").value.trim();
   if (q) parts.push("q=" + encodeURIComponent(q));
+  if (advUnratedOnly) parts.push("unratedOnly=1");
+  if (advExactRating > 0) parts.push("exactRating=" + advExactRating);
   if (advMinRating > 0) parts.push("minRating=" + advMinRating);
   if (advAvoidMaxRating > 0) parts.push("avoidMaxRating=" + advAvoidMaxRating);
   if (advEra) parts.push("era=" + encodeURIComponent(advEra));
   if (advGenre) parts.push("genre=" + encodeURIComponent(advGenre));
   if (advTag) parts.push("tag=" + encodeURIComponent(advTag));
+  if (advNationality) parts.push("nationality=" + encodeURIComponent(advNationality));
+  if (advAudience) parts.push("audience=" + encodeURIComponent(advAudience));
+  if (advFormat) parts.push("format=" + encodeURIComponent(advFormat));
   if (advBPMMin) parts.push("bpmMin=" + encodeURIComponent(advBPMMin));
   if (advBPMMax) parts.push("bpmMax=" + encodeURIComponent(advBPMMax));
+  if (advDurationMin) parts.push("durationMin=" + encodeURIComponent(advDurationMin));
+  if (advDurationMax) parts.push("durationMax=" + encodeURIComponent(advDurationMax));
   return parts.join("&");
 }
 
@@ -3474,23 +3735,38 @@ function applyProfileToLibraryFilter(profileId) {
   document.getElementById("advSearchPanel").classList.remove("hidden");
   advMinRating = p.minRating || 0;
   advAvoidMaxRating = p.avoidMaxRating || 0;
+  advExactRating = p.exactRating || 0;
+  advUnratedOnly = !!p.unratedOnly;
   advEra = (p.eras && p.eras.length) ? p.eras.join(",") : "";
   advGenre = (p.genres && p.genres.length) ? p.genres.join(",") : "";
   advTag = (p.tags && p.tags.length) ? p.tags.join(",") : "";
+  advNationality = (p.nationalities && p.nationalities.length) ? p.nationalities.join(",") : "";
+  advAudience = (p.audiences && p.audiences.length) ? p.audiences.join(",") : "";
+  advFormat = (p.formats && p.formats.length) ? p.formats.join(",") : "";
   advBPMMin = p.minBPM ? String(Math.round(p.minBPM)) : "";
   advBPMMax = p.maxBPM ? String(Math.round(p.maxBPM)) : "";
+  advDurationMin = p.minDuration ? fmtDur(p.minDuration) : "";
+  advDurationMax = p.maxDuration ? fmtDur(p.maxDuration) : "";
 
   document.getElementById("fltProfilePreset").value = p.id;
-  setFilterRatingInputs(advMinRating, advAvoidMaxRating);
-  // Ensure multi-value era/genre options exist in dropdown if profile has multiple
+  setFilterRatingInputs(advMinRating, advAvoidMaxRating, advExactRating, advUnratedOnly);
+  // Ensure multi-value options exist in dropdown if profile has multiple
   ensureSelectOption("fltEra", advEra);
   ensureSelectOption("fltGenre", advGenre);
   ensureSelectOption("fltTag", advTag);
+  ensureSelectOption("fltNationality", advNationality);
+  ensureSelectOption("fltAudience", advAudience);
+  ensureSelectOption("fltFormat", advFormat);
   document.getElementById("fltEra").value = advEra;
   document.getElementById("fltGenre").value = advGenre;
   document.getElementById("fltTag").value = advTag;
+  if (document.getElementById("fltNationality")) document.getElementById("fltNationality").value = advNationality;
+  if (document.getElementById("fltAudience")) document.getElementById("fltAudience").value = advAudience;
+  if (document.getElementById("fltFormat")) document.getElementById("fltFormat").value = advFormat;
   document.getElementById("fltBPMMin").value = advBPMMin;
   document.getElementById("fltBPMMax").value = advBPMMax;
+  if (document.getElementById("fltDurationMin")) document.getElementById("fltDurationMin").value = advDurationMin;
+  if (document.getElementById("fltDurationMax")) document.getElementById("fltDurationMax").value = advDurationMax;
   if (p.keywords && p.keywords.length) {
     document.getElementById("libSearch").value = p.keywords[0];
   } else {
@@ -3510,7 +3786,7 @@ function ensureSelectOption(selId, val) {
   if (![...sel.options].some(o => o.value === val)) {
     const opt = document.createElement("option");
     opt.value = val;
-    opt.textContent = val;
+    opt.textContent = val === "__none__" ? "Unset / Unknown" : val;
     sel.appendChild(opt);
   }
 }
@@ -3526,10 +3802,17 @@ function buildAdHocFilterProfile() {
     genres: splitCSV(advGenre),
     eras: splitCSV(advEra),
     tags: splitCSV(advTag),
+    nationalities: splitCSV(advNationality),
+    audiences: splitCSV(advAudience),
+    formats: splitCSV(advFormat),
     minRating: advMinRating || 0,
     avoidMaxRating: advAvoidMaxRating || 0,
+    exactRating: advExactRating || 0,
+    unratedOnly: !!advUnratedOnly,
     minBPM: parseFloat(advBPMMin) || 0,
     maxBPM: parseFloat(advBPMMax) || 0,
+    minDuration: parseFilterDurationInput(advDurationMin),
+    maxDuration: parseFilterDurationInput(advDurationMax),
     preferBPMFlow: true
   };
 }
@@ -3629,15 +3912,46 @@ async function loadWebFacets() {
     const f = await res.json();
     const gSel = document.getElementById("fltGenre");
     const tSel = document.getElementById("fltTag");
+    const nSel = document.getElementById("fltNationality");
+    const aSel = document.getElementById("fltAudience");
+    const fSel = document.getElementById("fltFormat");
     if (gSel) {
       gSel.innerHTML = '<option value="">All Genres</option>' +
         (f.genres || []).map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+      ensureSelectOption("fltGenre", advGenre);
       gSel.value = advGenre;
     }
     if (tSel) {
       tSel.innerHTML = '<option value="">All Tags / Decades / Vibes</option>' +
         (f.tags || []).map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+      ensureSelectOption("fltTag", advTag);
       tSel.value = advTag;
+    }
+    if (nSel) {
+      nSel.innerHTML = '<option value="">All Nationalities</option>' +
+        (f.nationalities || []).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("") +
+        '<option value="__none__">Unset / Unknown</option>';
+      ensureSelectOption("fltNationality", advNationality);
+      nSel.value = advNationality;
+    }
+    if (aSel) {
+      aSel.innerHTML = '<option value="">All Audiences</option>' +
+        (f.audiences || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("") +
+        '<option value="__none__">Unset / Unknown</option>';
+      ensureSelectOption("fltAudience", advAudience);
+      aSel.value = advAudience;
+    }
+    if (fSel) {
+      const codecs = (f.formats || []).map(fmt => `<option value="${esc(fmt.toLowerCase())}">${esc(fmt)}</option>`).join("");
+      fSel.innerHTML = '<option value="">All Formats</option>' +
+        '<optgroup label="Quality">' +
+          '<option value="hires">Hi-Res (24-bit / DSD)</option>' +
+          '<option value="lossless">Lossless</option>' +
+          '<option value="lossy">Lossy</option>' +
+        '</optgroup>' +
+        (codecs ? `<optgroup label="Codec">${codecs}</optgroup>` : "");
+      ensureSelectOption("fltFormat", advFormat);
+      fSel.value = advFormat;
     }
   } catch (e) {}
 }
@@ -3680,13 +3994,20 @@ function buildBaseRouteHash() {
   }
   const q = (document.getElementById("libSearch")?.value || "").trim();
   if (q) params.set("q", q);
+  if (advUnratedOnly) params.set("unratedOnly", "1");
+  if (advExactRating > 0) params.set("exactRating", String(advExactRating));
   if (advMinRating > 0) params.set("minRating", String(advMinRating));
   if (advAvoidMaxRating > 0) params.set("avoidMaxRating", String(advAvoidMaxRating));
   if (advEra) params.set("era", advEra);
   if (advGenre) params.set("genre", advGenre);
   if (advTag) params.set("tag", advTag);
+  if (advNationality) params.set("nationality", advNationality);
+  if (advAudience) params.set("audience", advAudience);
+  if (advFormat) params.set("format", advFormat);
   if (advBPMMin) params.set("bpmMin", advBPMMin);
   if (advBPMMax) params.set("bpmMax", advBPMMax);
+  if (advDurationMin) params.set("durationMin", advDurationMin);
+  if (advDurationMax) params.set("durationMax", advDurationMax);
   const qs = params.toString();
   return `#library/${view}${qs ? "?" + qs : ""}`;
 }
@@ -3754,26 +4075,41 @@ function applyLibraryQueryParams(params) {
 
   advMinRating = parseInt(params.get("minRating") || "0", 10) || 0;
   advAvoidMaxRating = parseInt(params.get("avoidMaxRating") || "0", 10) || 0;
+  advExactRating = parseInt(params.get("exactRating") || "0", 10) || 0;
+  advUnratedOnly = params.get("unratedOnly") === "1" || params.get("unratedOnly") === "true";
   advEra = params.get("era") || "";
   advGenre = params.get("genre") || "";
   advTag = params.get("tag") || "";
+  advNationality = params.get("nationality") || "";
+  advAudience = params.get("audience") || "";
+  advFormat = params.get("format") || "";
   advBPMMin = params.get("bpmMin") || "";
   advBPMMax = params.get("bpmMax") || "";
+  advDurationMin = params.get("durationMin") || "";
+  advDurationMax = params.get("durationMax") || "";
 
   const hasFilters = hasActiveAdvFilters();
   if (hasFilters) {
     advOpen = true;
     document.getElementById("advSearchPanel")?.classList.remove("hidden");
   }
-  setFilterRatingInputs(advMinRating, advAvoidMaxRating);
+  setFilterRatingInputs(advMinRating, advAvoidMaxRating, advExactRating, advUnratedOnly);
   ensureSelectOption("fltEra", advEra);
   ensureSelectOption("fltGenre", advGenre);
   ensureSelectOption("fltTag", advTag);
+  ensureSelectOption("fltNationality", advNationality);
+  ensureSelectOption("fltAudience", advAudience);
+  ensureSelectOption("fltFormat", advFormat);
   const eraEl = document.getElementById("fltEra"); if (eraEl) eraEl.value = advEra;
   const genreEl = document.getElementById("fltGenre"); if (genreEl) genreEl.value = advGenre;
   const tagEl = document.getElementById("fltTag"); if (tagEl) tagEl.value = advTag;
+  const natEl = document.getElementById("fltNationality"); if (natEl) natEl.value = advNationality;
+  const audEl = document.getElementById("fltAudience"); if (audEl) audEl.value = advAudience;
+  const fmtEl = document.getElementById("fltFormat"); if (fmtEl) fmtEl.value = advFormat;
   const bpmMinEl = document.getElementById("fltBPMMin"); if (bpmMinEl) bpmMinEl.value = advBPMMin;
   const bpmMaxEl = document.getElementById("fltBPMMax"); if (bpmMaxEl) bpmMaxEl.value = advBPMMax;
+  const durMinEl = document.getElementById("fltDurationMin"); if (durMinEl) durMinEl.value = advDurationMin;
+  const durMaxEl = document.getElementById("fltDurationMax"); if (durMaxEl) durMaxEl.value = advDurationMax;
   document.getElementById("advToggleBtn")?.classList.toggle("btn-cyan", advOpen || hasFilters);
   if (advOpen || hasFilters) loadWebFacets();
 }
@@ -4189,7 +4525,7 @@ async function loadLibrary(append) {
       libOffset += batch.length;
       libHasMore = !!data.hasMore;
     } else if (libSubView === "artists") {
-      const res = await fetch(`/api/v2/web/artists?q=${q}&offset=${libOffset}&limit=80`, { headers: HEADERS });
+      const res = await fetch(`/api/v2/web/artists?offset=${libOffset}&limit=80${filterQS ? "&" + filterQS : ""}`, { headers: HEADERS });
       const data = await res.json();
       if (myGen !== libFetchGen) return;
       document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} artists · A–Z`;
@@ -4410,7 +4746,7 @@ function closeTrackContextMenu() {
 
 function enqueueTrackNext(tr) {
   if (!tr || !tr.id) return;
-  if (playbackMode === "dj" && djState?.slots?.length && IS_ADMIN) {
+  if (playbackMode === "dj" && djState?.slots?.length && IS_ADMIN && (djActive || libraryPlayViaDJ)) {
     const curDJIdx = typeof djState.currentIndex === "number" ? djState.currentIndex : 0;
     fetch("/api/v2/dj/queue/add", {
       method: "POST",
@@ -4492,6 +4828,9 @@ function openTrackContextMenu(anchorBtn, tr, opts = {}, triggerPlayFn = null) {
   };
 
   addItem("Play Now", () => { if (triggerPlayFn) triggerPlayFn(); else playTrackPreservingQueue(tr); });
+  if (IS_ADMIN && !opts.isQueueRow) {
+    addItem("Play Now in DJ Radio", () => playTrackPreservingQueue(tr, { forceDJ: true }));
+  }
   addItem("Play Next", () => enqueueTrackNext(tr));
   addItem("Add to Queue", () => enqueueTrack(tr));
   addItem("Add to AI Radio DJ", () => addTrackToDJ(tr.id, tr.title));
@@ -5670,12 +6009,38 @@ async function openTrackPropertiesModal(trackOrId, opts = {}) {
 let playlistsCache = [];
 let serverLidarrConfigured = false;
 let focusedPlaylistId = localStorage.getItem("echo_focused_playlist_id") || "";
+let focusedPlaylistCollapsed = localStorage.getItem("echo_focused_playlist_collapsed") === "1";
 let focusedPlPickerHiIdx = -1;
 let focusedPlPickerItems = [];
 let activePlaylistModalId = "";
 let playlistHideMissing = false;
 let playlistLidarrPollTimer = null;
 let lastPlaylistLidarrStatus = null;
+
+function applyFocusedPlaylistCollapsedState() {
+  const bar = document.getElementById("focusedPlaylistBar");
+  const btn = document.getElementById("focusedPlaylistCollapseBtn");
+  if (!bar) return;
+  bar.classList.toggle("collapsed", focusedPlaylistCollapsed);
+  if (btn) {
+    btn.setAttribute("aria-expanded", focusedPlaylistCollapsed ? "false" : "true");
+    btn.title = focusedPlaylistCollapsed ? "Expand Focused Playlist bar" : "Collapse Focused Playlist bar";
+  }
+  if (focusedPlaylistCollapsed) closeFocusedPlaylistPicker(false);
+}
+
+function toggleFocusedPlaylistBar(ev) {
+  if (ev) ev.stopPropagation();
+  focusedPlaylistCollapsed = !focusedPlaylistCollapsed;
+  try { localStorage.setItem("echo_focused_playlist_collapsed", focusedPlaylistCollapsed ? "1" : "0"); } catch (e) {}
+  applyFocusedPlaylistCollapsedState();
+}
+
+function onFocusedPlaylistBarClick(ev) {
+  if (!focusedPlaylistCollapsed) return;
+  if (ev && ev.target && ev.target.closest("#focusedPlaylistCollapseBtn")) return;
+  toggleFocusedPlaylistBar(ev);
+}
 
 function normPlaylistId(id) {
   return String(id || "").trim().toLowerCase();
@@ -5955,6 +6320,7 @@ function renderFocusedPlaylistBar() {
   const meta = document.getElementById("focusedPlaylistMeta");
   const openBtn = document.getElementById("focusedPlaylistOpenBtn");
   const menu = document.getElementById("focusedPlaylistMenu");
+  const summary = document.getElementById("focusedPlaylistCollapsedSummary");
   if (!lbl) return;
 
   if (!playlistsCache.length) {
@@ -5962,14 +6328,20 @@ function renderFocusedPlaylistBar() {
     if (btn) btn.title = "Create or import a playlist to enable +PL";
     if (meta) meta.textContent = "Create or import a playlist to enable +PL";
     if (openBtn) openBtn.classList.add("hidden");
+    if (summary) summary.innerHTML = `<span class="mono" style="font-size:11px;color:var(--text-3);">No playlists yet</span>`;
   } else {
     const cur = getFocusedPlaylist();
     if (cur) {
       const miss = cur.missingCount > 0 ? ` (+${cur.missingCount} missing)` : "";
       lbl.textContent = `${cur.name} (${cur.trackCount}${miss})`;
       if (btn) btn.title = `Focused (+PL): ${cur.name} — click to search & switch playlists`;
+      if (summary) {
+        const metaTxt = `${cur.trackCount} track${cur.trackCount === 1 ? "" : "s"}${cur.missingCount > 0 ? ` · ${cur.missingCount} missing` : ""}`;
+        summary.innerHTML = `<span style="color:var(--text-3);">·</span> <span style="overflow:hidden;text-overflow:ellipsis;">${esc(cur.name)}</span> <span class="mono" style="font-size:10.5px;color:var(--text-3);flex:none;">(${esc(metaTxt)})</span>`;
+      }
     } else {
       lbl.textContent = "Select playlist…";
+      if (summary) summary.innerHTML = `<span class="mono" style="font-size:11px;color:var(--text-3);">Select playlist…</span>`;
     }
     if (meta) {
       meta.textContent = cur
@@ -5978,6 +6350,7 @@ function renderFocusedPlaylistBar() {
     }
     if (openBtn) openBtn.classList.toggle("hidden", !cur);
   }
+  applyFocusedPlaylistCollapsedState();
   if (menu && !menu.classList.contains("hidden")) {
     renderFocusedPlaylistPickerList();
   }
@@ -7597,19 +7970,26 @@ function transitionDeckToTrack(tr, allowCrossfade = false) {
   activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, tr, err));
 }
 
-async function playTrackPreservingQueue(tr) {
+async function playTrackPreservingQueue(tr, opts = {}) {
   if (!tr || !tr.id) return;
   primeAudioDecks();
   const isAudioPlaying = !activeDeck.paused && !!activeDeck.src;
+  const forceDJ = !!opts.forceDJ;
 
-  // 1. Active DJ Radio playlist (playing, paused, or restored): insert ONLY this track at current point & start playing it immediately
-  if (playbackMode === "dj" && djState?.slots?.length && IS_ADMIN) {
+  // 1. Optional DJ Radio playback: ONLY when explicitly requested ("Play Now in DJ Radio")
+  //    or when the user opted into "Play Library clicks via DJ Radio" while DJ mode has a queue.
+  const routeViaDJ = IS_ADMIN && (forceDJ || (libraryPlayViaDJ && playbackMode === "dj" && djState?.slots?.length));
+  if (routeViaDJ) {
     try {
-      const curDJIdx = typeof djState.currentIndex === "number" ? djState.currentIndex : 0;
+      const hasSlots = (djState?.slots?.length || 0) > 0;
+      const curDJIdx = typeof djState?.currentIndex === "number" ? djState.currentIndex : 0;
+      const payload = hasSlots
+        ? { trackId: tr.id, insertAfterCurrent: true, afterIndex: curDJIdx }
+        : { trackId: tr.id };
       const res = await fetch("/api/v2/dj/queue/add", {
         method: "POST",
         headers: { ...HEADERS, "Content-Type": "application/json" },
-        body: JSON.stringify({ trackId: tr.id, insertAfterCurrent: true, afterIndex: curDJIdx })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok) {
@@ -7619,14 +7999,14 @@ async function playTrackPreservingQueue(tr) {
       const nextState = data.state || data;
       const insertedIdx = typeof data.insertedIndex === "number"
         ? data.insertedIndex
-        : Math.min(curDJIdx + 1, Math.max(0, (nextState.slots?.length || 1) - 1));
+        : (hasSlots ? Math.min(curDJIdx + 1, Math.max(0, (nextState.slots?.length || 1) - 1)) : 0);
       djState = nextState;
       updateQueueCount();
       renderDJHeader();
       renderDJSlots();
       playDJSlot(insertedIdx, false, { crossfade: isAudioPlaying });
       refreshQueueModalPreservingScroll();
-      showToast(`Playing "${tr.title}" in DJ queue`);
+      showToast(`Playing "${tr.title}" in DJ Radio`);
       return;
     } catch (e) {
       showToast("Failed to insert track: " + (e?.message || e));
@@ -7634,8 +8014,20 @@ async function playTrackPreservingQueue(tr) {
     }
   }
 
-  // 2. Active normal queue (playing, paused, restored, or queued-up): insert ONLY this track at current point & start playing it immediately
-  if (playbackMode === "normal" && playQueue.length > 0) {
+  // 2. Default: play directly in the normal Hi-Fi Player (exiting DJ Radio mode cleanly)
+  if (playbackMode === "dj" || djActive || djLiveStreamActive) {
+    stopDJLiveStream();
+    playbackMode = "normal";
+    djActive = false;
+    djTransitionLock = false;
+    djVoice.pause();
+    djSpeakingBreak = null;
+    updateDJTeleprompterUI(null);
+    updateDJNavIndicator();
+    updateTransportStreamLock();
+  }
+
+  if (playQueue.length > 0) {
     const insertIdx = playIndex >= 0 ? Math.min(playIndex + 1, playQueue.length) : 0;
     playQueue.splice(insertIdx, 0, tr);
     updateQueueCount();
@@ -7662,7 +8054,7 @@ function startQueue(list, startIndex) {
 async function enqueueTrack(tr) {
   if (!tr || !tr.id) return;
   // +Q adds ONLY the selected song to the active playing queue — never starts or interrupts playback
-  if (playbackMode === "dj" && djState?.slots?.length) {
+  if (playbackMode === "dj" && djState?.slots?.length && (djActive || libraryPlayViaDJ)) {
     try {
       const res = await fetch("/api/v2/dj/queue/add", {
         method: "POST",
@@ -8300,10 +8692,14 @@ function openProfileEditorModal(prof) {
       <div><div class="stat-k" style="margin-bottom:4px;">Include Genres (comma separated)</div><input id="peGenres" class="search-input" value="${esc((p.genres||[]).join(", "))}" placeholder="Electronic, Dance, Pop (blank = any)" /></div>
       <div><div class="stat-k" style="margin-bottom:4px;">Exclude Genres (comma separated)</div><input id="peExclude" class="search-input" value="${esc((p.excludeGenres||[]).join(", "))}" placeholder="Christmas, Classical" /></div>
       <div><div class="stat-k" style="margin-bottom:4px;">Smart Tags / Vibes (comma separated)</div><input id="peTags" class="search-input" value="${esc((p.tags||[]).join(", "))}" placeholder="Upbeat, High Energy, Chill" /></div>
+      <div><div class="stat-k" style="margin-bottom:4px;">Artist Nationalities (comma separated)</div><input id="peNationalities" class="search-input" value="${esc((p.nationalities||[]).join(", "))}" placeholder="Norwegian, Swedish, American (blank = any)" /></div>
+      <div><div class="stat-k" style="margin-bottom:4px;">Listener Audiences (comma separated)</div><input id="peAudiences" class="search-input" value="${esc((p.audiences||[]).join(", "))}" placeholder="Norwegian, International, Nordic (blank = any)" /></div>
+      <div><div class="stat-k" style="margin-bottom:4px;">Audio Formats (comma separated)</div><input id="peFormats" class="search-input" value="${esc((p.formats||[]).join(", "))}" placeholder="flac, hires, lossless, mp3 (blank = any)" /></div>
       <div>
-        <div class="stat-k" style="margin-bottom:4px;">Minimum Star Rating</div>
+        <div class="stat-k" style="margin-bottom:4px;">Star Rating</div>
         ${(() => {
-          const rv = ratingInputsFromRule(p.minRating || 0, p.avoidMaxRating || 0);
+          const rv = ratingInputsFromRule(p.minRating || 0, p.avoidMaxRating || 0, p.exactRating || 0, !!p.unratedOnly);
+          const isMin = ["2", "3", "4", "5"].includes(rv.stars);
           return `
             <div class="rating-dd" id="peRatingDD">
               <input type="hidden" id="peMinRating" value="${rv.stars}" />
@@ -8313,10 +8709,16 @@ function openProfileEditorModal(prof) {
               </button>
               <div class="rating-dd-menu hidden" id="peRatingMenu" onclick="event.stopPropagation()">
                 <button type="button" class="rating-dd-opt ${rv.stars==="0"?"active":""}" data-val="0" onclick="pickRatingDD('pe','0')">Any Rating</button>
-                ${[1,2,3,4,5].map(n => `<button type="button" class="rating-dd-opt ${rv.stars===String(n)?"active":""}" data-val="${n}" onclick="pickRatingDD('pe','${n}')">${"★".repeat(n)} ${n}${n<5?"+":""} Star${n>1?"s":""}${n===5?" Only":""}</button>`).join("")}
-                <label class="rating-dd-foot">
-                  <input type="checkbox" id="peAllowUnrated" ${rv.allowUnrated ? "checked" : ""} onchange="syncRatingDDLabel('pe')" />
-                  Allow unrated
+                <div class="rating-dd-group">Status</div>
+                <button type="button" class="rating-dd-opt ${rv.stars==="unrated"?"active":""}" data-val="unrated" onclick="pickRatingDD('pe','unrated')">Unrated Only</button>
+                <button type="button" class="rating-dd-opt ${rv.stars==="rated"?"active":""}" data-val="rated" onclick="pickRatingDD('pe','rated')">★ Rated Only (1–5★)</button>
+                <div class="rating-dd-group">Minimum</div>
+                ${[2,3,4,5].map(n => `<button type="button" class="rating-dd-opt ${rv.stars===String(n)?"active":""}" data-val="${n}" onclick="pickRatingDD('pe','${n}')">${"★".repeat(n)} ${n}${n<5?"+":""} Stars${n===5?" Only":""}</button>`).join("")}
+                <div class="rating-dd-group">Exact Rating</div>
+                ${[1,2,3,4,5].map(n => `<button type="button" class="rating-dd-opt ${rv.stars===("exact:"+n)?"active":""}" data-val="exact:${n}" onclick="pickRatingDD('pe','exact:${n}')">${"★".repeat(n)} Exactly ${n} Star${n>1?"s":""}</button>`).join("")}
+                <label class="rating-dd-foot ${isMin ? "" : "disabled"}" id="peAllowUnratedWrap">
+                  <input type="checkbox" id="peAllowUnrated" ${rv.allowUnrated ? "checked" : ""} ${isMin ? "" : "disabled"} onchange="syncRatingDDLabel('pe')" />
+                  Allow unrated (with Minimum)
                 </label>
               </div>
             </div>
@@ -8328,6 +8730,13 @@ function openProfileEditorModal(prof) {
         <div style="display:flex;gap:6px;">
           <input id="peMinBPM" class="search-input" type="number" min="0" max="220" value="${p.minBPM||""}" placeholder="Min BPM" />
           <input id="peMaxBPM" class="search-input" type="number" min="0" max="220" value="${p.maxBPM||""}" placeholder="Max BPM" />
+        </div>
+      </div>
+      <div>
+        <div class="stat-k" style="margin-bottom:4px;">Track Length (From / To)</div>
+        <div style="display:flex;gap:6px;">
+          <input id="peMinDuration" class="search-input" type="text" value="${p.minDuration ? esc(fmtDur(p.minDuration)) : ""}" placeholder="From (2:00)" />
+          <input id="peMaxDuration" class="search-input" type="text" value="${p.maxDuration ? esc(fmtDur(p.maxDuration)) : ""}" placeholder="To (5:00)" />
         </div>
       </div>
       <div>
@@ -8389,10 +8798,15 @@ async function saveDJProfileFromModal(existingId) {
     genres: splitCSV(document.getElementById("peGenres").value),
     excludeGenres: splitCSV(document.getElementById("peExclude").value),
     tags: splitCSV(document.getElementById("peTags").value),
+    nationalities: splitCSV(document.getElementById("peNationalities")?.value || ""),
+    audiences: splitCSV(document.getElementById("peAudiences")?.value || ""),
+    formats: splitCSV(document.getElementById("peFormats")?.value || ""),
     eras,
     ...ratingRuleFromInputs(document.getElementById("peMinRating").value, !!document.getElementById("peAllowUnrated")?.checked),
     minBPM: parseFloat(document.getElementById("peMinBPM").value) || 0,
     maxBPM: parseFloat(document.getElementById("peMaxBPM").value) || 0,
+    minDuration: parseFilterDurationInput(document.getElementById("peMinDuration")?.value || ""),
+    maxDuration: parseFilterDurationInput(document.getElementById("peMaxDuration")?.value || ""),
     persona: document.getElementById("pePersona").value,
     voiceName: document.getElementById("peVoice").value,
     preferBPMFlow: document.getElementById("peBPMFlow").checked,
@@ -10835,19 +11249,36 @@ async function restorePersistentState(hasInitialHash = false) {
     advOpen = !!saved.advOpen;
     advMinRating = saved.advMinRating || 0;
     advAvoidMaxRating = saved.advAvoidMaxRating || 0;
+    advExactRating = saved.advExactRating || 0;
+    advUnratedOnly = !!saved.advUnratedOnly;
     advEra = saved.advEra || "";
     advGenre = saved.advGenre || "";
     advTag = saved.advTag || "";
+    advNationality = saved.advNationality || "";
+    advAudience = saved.advAudience || "";
+    advFormat = saved.advFormat || "";
     advBPMMin = saved.advBPMMin || "";
     advBPMMax = saved.advBPMMax || "";
+    advDurationMin = saved.advDurationMin || "";
+    advDurationMax = saved.advDurationMax || "";
     document.getElementById("advSearchPanel").classList.toggle("hidden", !advOpen);
-    setFilterRatingInputs(advMinRating, advAvoidMaxRating);
+    setFilterRatingInputs(advMinRating, advAvoidMaxRating, advExactRating, advUnratedOnly);
     ensureSelectOption("fltEra", advEra);
     ensureSelectOption("fltGenre", advGenre);
     ensureSelectOption("fltTag", advTag);
+    ensureSelectOption("fltNationality", advNationality);
+    ensureSelectOption("fltAudience", advAudience);
+    ensureSelectOption("fltFormat", advFormat);
     document.getElementById("fltEra").value = advEra;
+    document.getElementById("fltGenre").value = advGenre;
+    document.getElementById("fltTag").value = advTag;
+    if (document.getElementById("fltNationality")) document.getElementById("fltNationality").value = advNationality;
+    if (document.getElementById("fltAudience")) document.getElementById("fltAudience").value = advAudience;
+    if (document.getElementById("fltFormat")) document.getElementById("fltFormat").value = advFormat;
     document.getElementById("fltBPMMin").value = advBPMMin;
     document.getElementById("fltBPMMax").value = advBPMMax;
+    if (document.getElementById("fltDurationMin")) document.getElementById("fltDurationMin").value = advDurationMin;
+    if (document.getElementById("fltDurationMax")) document.getElementById("fltDurationMax").value = advDurationMax;
     document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen || hasActiveAdvFilters());
     if (advOpen || hasActiveAdvFilters()) await loadWebFacets();
 
@@ -11326,6 +11757,9 @@ async function toggleRequireLoginOnLAN(val) {
 // Boot
 applyTheme(currentTheme, true);
 applyUserPermissionsUI();
+applyFocusedPlaylistCollapsedState();
+syncLibraryPlayViaDJUI();
+syncRatingDDLabel("flt");
 renderRepeatButton();
 renderCrossfadePill();
 renderPlayPauseButton(false);

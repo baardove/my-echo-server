@@ -153,3 +153,223 @@ func TestHandleWebPlaylistReorder(t *testing.T) {
 		t.Fatalf("out-of-bounds toIndex status = %d, want 400", rr.Code)
 	}
 }
+
+func TestParseDurationFilter(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want float64
+	}{
+		{"", 0},
+		{"180", 180},
+		{"3:30", 210},
+		{"0:45", 45},
+		{"1:05:00", 3900},
+		{"2m30s", 150},
+		{"4m", 240},
+		{"90s", 90},
+		{"bad", 0},
+	}
+	for _, tc := range cases {
+		if got := parseDurationFilter(tc.raw); got != tc.want {
+			t.Errorf("parseDurationFilter(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestWebTracksAdvancedFiltersAndFacets(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 4); err != nil {
+		t.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	now := time.Now().UTC()
+	bd24 := 24
+	sr96 := 96000
+	br320 := 320
+	natNO := "Norwegian"
+	y2015 := 2015
+	y2005 := 2005
+	y2022 := 2022
+	tracks := []db.TrackRecord{
+		{
+			TrackKey:          "t-alan",
+			LibraryID:         "lib1",
+			RelativePath:      "Alan Walker/Faded.flac",
+			Title:             "Faded",
+			Artist:            "Alan Walker",
+			AlbumArtist:       "Alan Walker",
+			Album:             "Different World",
+			Year:              &y2015,
+			Duration:          212,
+			Format:            "flac",
+			BitDepth:          &bd24,
+			SampleRate:        &sr96,
+			ArtistNationality: &natNO,
+			Audience:          []string{"International"},
+			ModifiedAt:        now,
+		},
+		{
+			TrackKey:     "t-vamp",
+			LibraryID:    "lib1",
+			RelativePath: "Vamp/Månemannen.mp3",
+			Title:        "Månemannen",
+			Artist:       "Vamp",
+			AlbumArtist:  "Vamp",
+			Album:        "Månemannen",
+			Year:         &y2005,
+			Duration:     175,
+			Format:       "mp3",
+			Bitrate:      &br320,
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "t-long",
+			LibraryID:    "lib1",
+			RelativePath: "Mystery/Long Jam.m4a",
+			Title:        "Long Jam",
+			Artist:       "Mystery Band",
+			AlbumArtist:  "Mystery Band",
+			Album:        "Deep Cuts",
+			Year:         &y2022,
+			Duration:     410,
+			Format:       "alac",
+			ModifiedAt:   now,
+		},
+	}
+	if _, err := store.CommitScanDelta("lib1", tracks, nil, len(tracks), 1000, 10); err != nil {
+		t.Fatalf("CommitScanDelta: %v", err)
+	}
+	if _, err := store.SetTrackRating("t-alan", 5); err != nil {
+		t.Fatalf("SetTrackRating t-alan: %v", err)
+	}
+	if _, err := store.SetTrackRating("t-vamp", 2); err != nil {
+		t.Fatalf("SetTrackRating t-vamp: %v", err)
+	}
+	// Vamp nationality/audience comes via ArtistEditorial cascade!
+	if err := store.MergeArtistEditorial([]db.ArtistEditorial{
+		{
+			ArtistKey:         "vamp",
+			ArtistNationality: &natNO,
+			Audience:          []string{"Norwegian"},
+			FetchedAt:         now,
+		},
+	}); err != nil {
+		t.Fatalf("MergeArtistEditorial: %v", err)
+	}
+
+	srv := &Server{store: store}
+	queryTrackIDs := func(qs string) []string {
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?"+qs, nil)
+		rr := httptest.NewRecorder()
+		srv.handleWebTracks(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("tracks %q status=%d body=%s", qs, rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Tracks []webTrackDTO `json:"tracks"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal tracks %q: %v", qs, err)
+		}
+		ids := make([]string, 0, len(resp.Tracks))
+		for _, tr := range resp.Tracks {
+			ids = append(ids, tr.ID)
+		}
+		return ids
+	}
+
+	// Nationality & editorial cascade
+	if got := queryTrackIDs("nationality=Norwegian"); len(got) != 2 {
+		t.Fatalf("nationality=Norwegian got %v, want 2 tracks (t-alan, t-vamp)", got)
+	}
+	if got := queryTrackIDs("nationality=__none__"); len(got) != 1 || got[0] != "t-long" {
+		t.Fatalf("nationality=__none__ got %v, want [t-long]", got)
+	}
+
+	// Audience
+	if got := queryTrackIDs("audience=International"); len(got) != 1 || got[0] != "t-alan" {
+		t.Fatalf("audience=International got %v, want [t-alan]", got)
+	}
+	if got := queryTrackIDs("audience=Norwegian"); len(got) != 1 || got[0] != "t-vamp" {
+		t.Fatalf("audience=Norwegian got %v, want [t-vamp]", got)
+	}
+
+	// Exact rating & unrated
+	if got := queryTrackIDs("unratedOnly=1"); len(got) != 1 || got[0] != "t-long" {
+		t.Fatalf("unratedOnly=1 got %v, want [t-long]", got)
+	}
+	if got := queryTrackIDs("exactRating=2"); len(got) != 1 || got[0] != "t-vamp" {
+		t.Fatalf("exactRating=2 got %v, want [t-vamp]", got)
+	}
+
+	// Format tiers & codecs
+	if got := queryTrackIDs("format=hires"); len(got) != 1 || got[0] != "t-alan" {
+		t.Fatalf("format=hires got %v, want [t-alan]", got)
+	}
+	if got := queryTrackIDs("format=lossless"); len(got) != 2 {
+		t.Fatalf("format=lossless got %v, want 2 tracks (flac, alac)", got)
+	}
+	if got := queryTrackIDs("format=lossy"); len(got) != 1 || got[0] != "t-vamp" {
+		t.Fatalf("format=lossy got %v, want [t-vamp]", got)
+	}
+	if got := queryTrackIDs("format=alac"); len(got) != 1 || got[0] != "t-long" {
+		t.Fatalf("format=alac got %v, want [t-long]", got)
+	}
+
+	// Length (from / to)
+	if got := queryTrackIDs("durationMin=3:00&durationMax=4:00"); len(got) != 1 || got[0] != "t-alan" {
+		t.Fatalf("durationMin=3:00&durationMax=4:00 got %v, want [t-alan]", got)
+	}
+	if got := queryTrackIDs("durationMin=6:00"); len(got) != 1 || got[0] != "t-long" {
+		t.Fatalf("durationMin=6:00 got %v, want [t-long]", got)
+	}
+
+	// Facets include nationalities, audiences, formats
+	rr := httptest.NewRecorder()
+	srv.handleWebFacets(rr, httptest.NewRequest(http.MethodGet, "/api/v2/web/facets", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("facets status=%d", rr.Code)
+	}
+	var facets struct {
+		Nationalities []string `json:"nationalities"`
+		Audiences     []string `json:"audiences"`
+		Formats       []string `json:"formats"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &facets); err != nil {
+		t.Fatalf("unmarshal facets: %v", err)
+	}
+	if len(facets.Nationalities) != 1 || facets.Nationalities[0] != "Norwegian" {
+		t.Fatalf("facets.Nationalities = %v, want [Norwegian]", facets.Nationalities)
+	}
+	if len(facets.Audiences) != 2 {
+		t.Fatalf("facets.Audiences = %v, want 2 entries (International, Norwegian)", facets.Audiences)
+	}
+	if len(facets.Formats) != 3 {
+		t.Fatalf("facets.Formats = %v, want 3 entries (ALAC, FLAC, MP3)", facets.Formats)
+	}
+
+	// Artists & Albums respect nationality filter
+	rrArt := httptest.NewRecorder()
+	srv.handleWebArtists(rrArt, httptest.NewRequest(http.MethodGet, "/api/v2/web/artists?audience=Norwegian", nil))
+	var artResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(rrArt.Body.Bytes(), &artResp)
+	if artResp.Total != 1 {
+		t.Fatalf("artists audience=Norwegian total=%d, want 1", artResp.Total)
+	}
+
+	rrAlb := httptest.NewRecorder()
+	srv.handleWebAlbums(rrAlb, httptest.NewRequest(http.MethodGet, "/api/v2/web/albums?format=hires", nil))
+	var albResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(rrAlb.Body.Bytes(), &albResp)
+	if albResp.Total != 1 {
+		t.Fatalf("albums format=hires total=%d, want 1", albResp.Total)
+	}
+}

@@ -78,10 +78,17 @@ type DJProfile struct {
 	ExcludeGenres    []string `json:"excludeGenres,omitempty"`
 	Tags             []string `json:"tags,omitempty"`
 	Eras             []string `json:"eras,omitempty"`
+	Nationalities    []string `json:"nationalities,omitempty"`
+	Audiences        []string `json:"audiences,omitempty"`
+	Formats          []string `json:"formats,omitempty"`
 	MinBPM           float64  `json:"minBPM,omitempty"`
 	MaxBPM           float64  `json:"maxBPM,omitempty"`
+	MinDuration      float64  `json:"minDuration,omitempty"`
+	MaxDuration      float64  `json:"maxDuration,omitempty"`
 	MinRating        int      `json:"minRating,omitempty"`
 	AvoidMaxRating   int      `json:"avoidMaxRating,omitempty"`
+	ExactRating      int      `json:"exactRating,omitempty"`
+	UnratedOnly      bool     `json:"unratedOnly,omitempty"`
 	MinYear          int      `json:"minYear,omitempty"`
 	MaxYear          int      `json:"maxYear,omitempty"`
 	PreferBPMFlow        bool     `json:"preferBPMFlow"`
