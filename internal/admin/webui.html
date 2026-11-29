@@ -1934,7 +1934,7 @@
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;padding:7px 10px;border-radius:6px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.07);">
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text-1);user-select:none;">
             <input type="checkbox" id="srvSyncForceTranscode" checked onchange="toggleSrvSyncBitrateUI()" />
-            <span>Transcode all synced radio audio tracks to MP3</span>
+            <span>Transcode all synced RadioGC Music Library tracks to MP3</span>
           </label>
           <div style="display:inline-flex;align-items:center;gap:6px;">
             <input type="number" id="srvSyncBitrateInput" class="search-input" min="64" max="320" step="16" value="192" list="srvSyncBitratePresets" style="width:82px;padding:4px 8px;font-size:12px;text-align:right;" />
@@ -10061,8 +10061,8 @@ async function saveSrvSyncTranscode() {
   });
   if (res.ok) {
     showToast(forceTranscode
-      ? `Synced radio audio will transcode to ${transcodeBitrateKbps} kbps MP3`
-      : "Forced MP3 transcoding disabled for synced radio audio");
+      ? `Synced RadioGC Music Library tracks will transcode to ${transcodeBitrateKbps} kbps MP3`
+      : "Forced MP3 transcoding disabled for synced Music Library tracks");
     refreshServerStatus();
   } else {
     showToast("Failed to save transcode setting");
