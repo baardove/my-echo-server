@@ -1002,6 +1002,63 @@
   .stat-v { font-size: 16px; font-weight: 900; margin-top: 3px; font-family: ui-monospace, monospace; }
   .progress-track { width: 100%; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .progress-fill { height: 100%; background: linear-gradient(90deg, var(--mint), var(--cyan)); width: 0%; transition: width 0.3s; }
+  .progress-fill.indeterminate {
+    width: 38% !important;
+    animation: syncIndeterminate 1.3s ease-in-out infinite;
+  }
+  @keyframes syncIndeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(280%); }
+  }
+  .sync-live-box {
+    background: rgba(255,255,255,0.025);
+    border: 1px solid rgba(0,229,255,0.22);
+    border-radius: 7px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sync-live-box.running {
+    border-color: rgba(20,241,149,0.45);
+    background: rgba(20,241,149,0.04);
+  }
+  .sync-live-box.error {
+    border-color: rgba(255,95,109,0.45);
+    background: rgba(255,95,109,0.05);
+  }
+  .sync-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 6px;
+  }
+  .sync-stat-pill {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 5px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sync-stat-label {
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+  .sync-stat-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-1);
+  }
+  .sync-stat-sub {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    color: var(--text-3);
+  }
 
   /* Sticky Bottom Hi-Fi Player Bar (Mirrors Mac App PlayerBarView) */
   .player-bar {
@@ -1867,13 +1924,46 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="btn btn-mint btn-sm" id="srvRadioSyncBtn" onclick="triggerRadioGCSync(false)">Sync with RadioGC Now</button>
             <button class="btn btn-dim btn-sm" id="srvRadioFullSyncBtn" onclick="triggerRadioGCSync(true)" title="Trigger a full catalog &amp; bidirectional metadata sync on RadioGC">Force Full Sync</button>
+            <button class="btn btn-dim btn-sm" id="srvRadioStopBtn" onclick="stopRadioGCSync()" disabled style="border-color:rgba(255,95,109,0.4);color:var(--coral);" title="Stop a currently running RadioGC sync">Stop Sync</button>
           </div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
           <input id="srvSyncWebhookInput" class="search-input" style="flex:1;min-width:240px;" placeholder="https://radiograncanaria.com/api/echo-sync/webhook" />
           <button class="btn btn-dim btn-sm" onclick="saveSrvSyncWebhookURL()">Save Webhook URL</button>
         </div>
-        <div class="mono" id="srvRadioSyncText" style="margin-bottom:10px;color:var(--text-2);">Trigger an immediate bidirectional ERSP v1 sync (catalog, DSP analysis, ratings, nationality/audience &amp; editorial) from Echo Server.</div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;padding:7px 10px;border-radius:6px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.07);">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text-1);user-select:none;">
+            <input type="checkbox" id="srvSyncForceTranscode" checked onchange="toggleSrvSyncBitrateUI()" />
+            <span>Transcode all synced radio audio tracks to MP3</span>
+          </label>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <input type="number" id="srvSyncBitrateInput" class="search-input" min="64" max="320" step="16" value="192" list="srvSyncBitratePresets" style="width:82px;padding:4px 8px;font-size:12px;text-align:right;" />
+            <datalist id="srvSyncBitratePresets">
+              <option value="96"></option>
+              <option value="128"></option>
+              <option value="160"></option>
+              <option value="192"></option>
+              <option value="256"></option>
+              <option value="320"></option>
+            </datalist>
+            <span class="mono" style="font-size:11.5px;color:var(--text-3);">kbps (default 192)</span>
+          </div>
+          <button class="btn btn-dim btn-sm" onclick="saveSrvSyncTranscode()">Save Transcode</button>
+        </div>
+        <div id="srvRadioLivePanel" class="sync-live-box" style="display:none;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span class="badge dim" id="srvRadioPhaseBadge">IDLE</span>
+              <span class="mono" id="srvRadioSyncText" style="font-size:12px;color:var(--text-1);">Ready to sync.</span>
+            </div>
+            <span class="mono" id="srvRadioLiveMeta" style="font-size:11px;color:var(--text-3);"></span>
+          </div>
+          <div id="srvRadioProgressWrap" class="progress-track" style="display:none;overflow:hidden;">
+            <div class="progress-fill" id="srvRadioSyncBar"></div>
+          </div>
+          <div id="srvRadioStatsGrid" class="sync-stat-grid" style="display:none;"></div>
+        </div>
+        <div class="mono" id="srvRadioSyncFallbackText" style="margin-bottom:10px;color:var(--text-2);">Trigger an immediate bidirectional ERSP v1 sync (catalog, DSP analysis, ratings, nationality/audience &amp; editorial) from Echo Server.</div>
         <div id="srvSyncClientsList" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
 
@@ -9563,17 +9653,336 @@ async function refreshServerStatus() {
     renderLidarrStatus(data.lidarrStatus);
 
     // ERSP v1 / RadioGC Two-Way Sync card on #server
-    renderServerRadioSyncCard(data.syncWebhookURL || "", data.syncClients || []);
+    renderServerRadioSyncCard(
+      data.syncWebhookURL || "",
+      data.syncClients || [],
+      data.syncForceTranscode !== undefined ? !!data.syncForceTranscode : true,
+      Number(data.syncTranscodeBitrateKbps || 192)
+    );
   } catch (e) {}
 }
 
-function renderServerRadioSyncCard(webhookUrl, clients) {
+let _radioSyncPollTimer = null;
+let _radioSyncLastPollMs = 0;
+let _radioSyncWasRunning = false;
+let _radioSyncLastRemote = null;
+let _radioSyncWebhookUrl = "";
+let _radioSyncClientsCount = 0;
+
+function formatRadioSyncPhase(phase) {
+  const map = {
+    idle: "IDLE",
+    handshake: "HANDSHAKE",
+    manifest: "MANIFEST",
+    delta: "FETCHING DELTA",
+    shards: "DOWNLOADING SHARDS",
+    upsert_tracks: "MATCHING TRACKS",
+    radio_sync: "ERSP METADATA PUSH",
+    radio_sync_apply: "APPLYING METADATA",
+    editorial_sync: "EDITORIAL SYNC",
+    legacy_state: "LEGACY SYNC",
+    complete: "COMPLETE",
+    cancelled: "STOPPED",
+    error: "ERROR",
+  };
+  return map[phase] || String(phase || "IDLE").toUpperCase().replace(/_/g, " ");
+}
+
+function renderRadioGCLiveState(st, errText) {
+  const panel = document.getElementById("srvRadioLivePanel");
+  const fallback = document.getElementById("srvRadioSyncFallbackText");
+  const phaseBadge = document.getElementById("srvRadioPhaseBadge");
+  const textEl = document.getElementById("srvRadioSyncText");
+  const metaEl = document.getElementById("srvRadioLiveMeta");
+  const progWrap = document.getElementById("srvRadioProgressWrap");
+  const bar = document.getElementById("srvRadioSyncBar");
+  const grid = document.getElementById("srvRadioStatsGrid");
+  const topBadge = document.getElementById("srvRadioSyncBadge");
+  const syncBtn = document.getElementById("srvRadioSyncBtn");
+  const fullBtn = document.getElementById("srvRadioFullSyncBtn");
+  const stopBtn = document.getElementById("srvRadioStopBtn");
+
+  if (!_radioSyncWebhookUrl) {
+    if (panel) panel.style.display = "none";
+    if (fallback) fallback.style.display = "";
+    return;
+  }
+  if (panel) panel.style.display = "";
+  if (fallback) fallback.style.display = "none";
+
+  if (errText && !st) {
+    panel.className = "sync-live-box error";
+    if (phaseBadge) { phaseBadge.textContent = "UNREACHABLE"; phaseBadge.className = "badge coral"; }
+    if (textEl) textEl.innerHTML = `<span style="color:var(--coral);">${esc(errText)}</span>`;
+    if (metaEl) metaEl.textContent = "";
+    if (progWrap) progWrap.style.display = "none";
+    if (grid) grid.style.display = "none";
+    return;
+  }
+  if (!st) return;
+
+  _radioSyncLastRemote = st;
+  const running = !!st.running;
+  const stopping = !!st.stopping;
+  const phase = st.phase || (running ? "handshake" : "idle");
+  const cancelled = !running && phase === "cancelled";
+  const hasErr = !running && !!(st.last_error || phase === "error");
+  const sum = (running && st.current_summary && Object.keys(st.current_summary).length)
+    ? st.current_summary
+    : ((st.last_summary && Object.keys(st.last_summary).length) ? st.last_summary : (st.current_summary || {}));
+
+  panel.className = "sync-live-box" + (running ? " running" : (hasErr ? " error" : ""));
+
+  if (topBadge) {
+    if (running) {
+      topBadge.textContent = stopping ? "STOPPING…" : `SYNCING · ${formatRadioSyncPhase(phase)}`;
+      topBadge.className = stopping ? "badge coral" : "badge amber";
+    } else if (cancelled) {
+      topBadge.textContent = "SYNC STOPPED";
+      topBadge.className = "badge amber";
+    } else if (hasErr) {
+      topBadge.textContent = "LAST SYNC ERROR";
+      topBadge.className = "badge coral";
+    } else {
+      topBadge.textContent = _radioSyncClientsCount
+        ? `READY · ${_radioSyncClientsCount} CLIENT${_radioSyncClientsCount === 1 ? "" : "S"}`
+        : "WEBHOOK READY";
+      topBadge.className = "badge mint";
+    }
+  }
+  if (syncBtn && !syncBtn.dataset.triggering) {
+    syncBtn.disabled = running;
+    syncBtn.textContent = running ? (stopping ? "Stopping…" : "Sync Running…") : "Sync with RadioGC Now";
+  }
+  if (fullBtn && !fullBtn.dataset.triggering) {
+    fullBtn.disabled = running;
+  }
+  if (stopBtn && !stopBtn.dataset.stopping) {
+    stopBtn.disabled = !running || stopping;
+    stopBtn.textContent = stopping ? "Stopping…" : "Stop Sync";
+  }
+
+  if (phaseBadge) {
+    phaseBadge.textContent = running
+      ? (stopping ? "STOPPING" : formatRadioSyncPhase(phase))
+      : (cancelled ? "STOPPED" : (hasErr ? "FAILED" : (sum.tracksPulled !== undefined ? "LAST SYNC" : "IDLE")));
+    phaseBadge.className = running
+      ? (stopping ? "badge coral" : "badge mint")
+      : (cancelled ? "badge amber" : (hasErr ? "badge coral" : "badge cyan"));
+  }
+  if (textEl) {
+    const msg = running
+      ? (st.message || "Syncing with RadioGC...")
+      : (cancelled ? (st.message || "Sync stopped by user.") : (hasErr ? (st.last_error || st.message || "Sync failed") : (st.message && st.message !== "Idle" ? st.message : "Connected to RadioGC — ready for two-way ERSP v1 sync.")));
+    textEl.innerHTML = hasErr
+      ? `<span style="color:var(--coral);">${esc(msg)}</span>`
+      : (cancelled ? `<span style="color:var(--amber);">${esc(msg)}</span>` : (running ? `<span style="color:var(--mint);">${esc(msg)}</span>` : esc(msg)));
+  }
+
+  const prog = Number(st.progress || 0);
+  const tot = Number(st.total || 0);
+  const elapsed = Number(st.elapsed_sec || 0);
+  if (metaEl) {
+    if (running) {
+      const parts = [];
+      if (tot > 0) {
+        const pct = Math.min(100, Math.round((prog / tot) * 100));
+        parts.push(`${prog.toLocaleString()} / ${tot.toLocaleString()} (${pct}%)`);
+      }
+      if (elapsed > 0) parts.push(`${elapsed}s`);
+      metaEl.textContent = parts.join(" · ");
+    } else if (st.last_sync_at) {
+      const modeStr = sum.mode ? `${sum.mode}` : "";
+      const revStr = st.last_revision ? `r${st.last_revision}` : "";
+      const info = [modeStr, revStr, new Date(st.last_sync_at).toLocaleTimeString()].filter(Boolean).join(" · ");
+      metaEl.textContent = info;
+    } else {
+      metaEl.textContent = "";
+    }
+  }
+
+  if (progWrap && bar) {
+    if (running) {
+      progWrap.style.display = "";
+      if (tot > 0) {
+        const pct = Math.min(100, Math.max(2, Math.round((prog / tot) * 100)));
+        bar.className = "progress-fill";
+        bar.style.width = pct + "%";
+      } else {
+        bar.className = "progress-fill indeterminate";
+        bar.style.width = "38%";
+      }
+    } else {
+      progWrap.style.display = "none";
+      bar.className = "progress-fill";
+      bar.style.width = "0%";
+    }
+  }
+
+  if (grid) {
+    const hasSummary = sum && (
+      sum.tracksPulled !== undefined ||
+      sum.tracksCreated !== undefined ||
+      sum.tracksUpdated !== undefined ||
+      sum.statsPushed !== undefined ||
+      sum.analysisApplied !== undefined
+    );
+    if (!hasSummary) {
+      grid.style.display = "none";
+    } else {
+      const pulled = Number(sum.tracksPulled || 0);
+      const created = Number(sum.tracksCreated || 0);
+      const updated = Number(sum.tracksUpdated || 0);
+      const linked = Number(sum.tracksLinked || 0);
+      const matched = updated + linked;
+      const removed = Number(sum.tracksRemoved || 0);
+      const statsPush = Number(sum.statsPushed || 0);
+      const statsApp = Number(sum.statsApplied || 0);
+      const dspPush = Number(sum.analysisPushed || 0);
+      const dspApp = Number(sum.analysisApplied || 0);
+      const edArt = Number(sum.editorialArtistsSynced || 0);
+      const edAlb = Number(sum.editorialAlbumsSynced || 0);
+      const revSub = sum.fromRevision !== undefined && sum.toRevision !== undefined
+        ? (sum.mode === "delta" ? `delta r${sum.fromRevision}→r${sum.toRevision}` : `${sum.mode || "full"} · r${sum.toRevision}`)
+        : (sum.mode || "");
+
+      const pills = [
+        {
+          label: "Pulled Tracks",
+          val: pulled.toLocaleString(),
+          sub: revSub || "from Echo index",
+          color: "var(--cyan)",
+        },
+        {
+          label: "New Found",
+          val: (created > 0 ? "+" : "") + created.toLocaleString(),
+          sub: created > 0 ? "added to RadioGC" : "no new tracks",
+          color: created > 0 ? "var(--mint)" : "var(--text-2)",
+        },
+        {
+          label: "Matched",
+          val: matched.toLocaleString(),
+          sub: linked > 0 ? `${updated.toLocaleString()} key · ${linked.toLocaleString()} linked` : "existing catalog",
+          color: "var(--text-1)",
+        },
+      ];
+      if (removed > 0) {
+        pills.push({
+          label: "Removed",
+          val: removed.toLocaleString(),
+          sub: "deleted from Echo",
+          color: "var(--coral)",
+        });
+      }
+      pills.push(
+        {
+          label: "Stats (↑/↓)",
+          val: `${statsPush.toLocaleString()} / ${statsApp.toLocaleString()}`,
+          sub: "pushed · applied",
+          color: "var(--text-1)",
+        },
+        {
+          label: "DSP (↑/↓)",
+          val: `${dspPush.toLocaleString()} / ${dspApp.toLocaleString()}`,
+          sub: "BPM · cues · loudness",
+          color: "var(--amber)",
+        },
+        {
+          label: "Editorial",
+          val: `${(edArt + edAlb).toLocaleString()}`,
+          sub: `${edArt.toLocaleString()} artists · ${edAlb.toLocaleString()} albums`,
+          color: "var(--text-1)",
+        }
+      );
+
+      grid.innerHTML = pills.map(p => `<div class="sync-stat-pill">
+        <div class="sync-stat-label">${esc(p.label)}</div>
+        <div class="sync-stat-val" style="color:${p.color};">${esc(p.val)}</div>
+        <div class="sync-stat-sub">${esc(p.sub)}</div>
+      </div>`).join("");
+      grid.style.display = "";
+    }
+  }
+}
+
+function stopRadioSyncFastPoll() {
+  if (_radioSyncPollTimer) {
+    clearTimeout(_radioSyncPollTimer);
+    _radioSyncPollTimer = null;
+  }
+}
+
+function startRadioSyncFastPoll(delayMs = 1200) {
+  stopRadioSyncFastPoll();
+  if (typeof currentTab !== "undefined" && currentTab !== "server") return;
+  _radioSyncPollTimer = setTimeout(() => pollRadioGCRemoteStatus(true), delayMs);
+}
+
+async function pollRadioGCRemoteStatus(forceNow = false) {
+  if (!_radioSyncWebhookUrl) return;
+  const now = Date.now();
+  if (!forceNow && now - _radioSyncLastPollMs < 5500) return;
+  _radioSyncLastPollMs = now;
+
+  try {
+    const res = await fetch("/api/v2/admin/sync/remote-status", { headers: HEADERS });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d.configured) return;
+    if (!d.ok) {
+      renderRadioGCLiveState(null, d.error || "Could not reach RadioGC sync status");
+      stopRadioSyncFastPoll();
+      return;
+    }
+    const st = d.status || {};
+    renderRadioGCLiveState(st, null);
+    if (st.running) {
+      _radioSyncWasRunning = true;
+      startRadioSyncFastPoll(1200);
+    } else {
+      stopRadioSyncFastPoll();
+      if (_radioSyncWasRunning) {
+        _radioSyncWasRunning = false;
+        setTimeout(refreshServerStatus, 500);
+      }
+    }
+  } catch (e) {}
+}
+
+function toggleSrvSyncBitrateUI() {
+  const chk = document.getElementById("srvSyncForceTranscode");
+  const br = document.getElementById("srvSyncBitrateInput");
+  if (br && chk) br.disabled = !chk.checked;
+}
+
+function getSrvSyncTranscodeValues() {
+  const chk = document.getElementById("srvSyncForceTranscode");
+  const br = document.getElementById("srvSyncBitrateInput");
+  const enabled = chk ? !!chk.checked : true;
+  let kbps = parseInt(br?.value || "192", 10);
+  if (!Number.isFinite(kbps) || kbps < 64) kbps = 192;
+  if (kbps > 320) kbps = 320;
+  return { forceTranscode: enabled, transcodeBitrateKbps: kbps };
+}
+
+function renderServerRadioSyncCard(webhookUrl, clients, forceTranscode = true, bitrateKbps = 192) {
+  _radioSyncWebhookUrl = webhookUrl || "";
+  _radioSyncClientsCount = (clients || []).length;
   const inp = document.getElementById("srvSyncWebhookInput");
   if (inp && document.activeElement !== inp) {
     inp.value = webhookUrl || "";
   }
+  const chk = document.getElementById("srvSyncForceTranscode");
+  const br = document.getElementById("srvSyncBitrateInput");
+  if (chk && document.activeElement !== chk) {
+    chk.checked = !!forceTranscode;
+  }
+  if (br && document.activeElement !== br) {
+    br.value = String(bitrateKbps || 192);
+  }
+  toggleSrvSyncBitrateUI();
   const badge = document.getElementById("srvRadioSyncBadge");
-  if (badge) {
+  if (badge && !(_radioSyncLastRemote && _radioSyncLastRemote.running)) {
     if (webhookUrl) {
       badge.textContent = clients.length ? `READY · ${clients.length} CLIENT${clients.length === 1 ? "" : "S"}` : "WEBHOOK READY";
       badge.className = "badge mint";
@@ -9584,6 +9993,12 @@ function renderServerRadioSyncCard(webhookUrl, clients) {
       badge.textContent = "NOT CONFIGURED";
       badge.className = "badge dim";
     }
+  }
+  if (webhookUrl) {
+    pollRadioGCRemoteStatus(false);
+  } else {
+    stopRadioSyncFastPoll();
+    renderRadioGCLiveState(null, null);
   }
   const list = document.getElementById("srvSyncClientsList");
   if (!list) return;
@@ -9623,10 +10038,65 @@ async function saveSrvSyncWebhookURL() {
   if (res.ok) {
     const setInp = document.getElementById("setSyncWebhookURL");
     if (setInp) setInp.value = url;
+    _radioSyncWebhookUrl = url;
     showToast(url ? "Sync Webhook URL saved!" : "Sync Webhook URL cleared");
     refreshServerStatus();
+    if (url) pollRadioGCRemoteStatus(true);
   } else {
     showToast("Failed to save Sync Webhook URL");
+  }
+}
+
+async function saveSrvSyncTranscode() {
+  const { forceTranscode, transcodeBitrateKbps } = getSrvSyncTranscodeValues();
+  const br = document.getElementById("srvSyncBitrateInput");
+  if (br) br.value = String(transcodeBitrateKbps);
+  const res = await fetch("/api/v2/admin/settings", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      syncForceTranscode: forceTranscode,
+      syncTranscodeBitrateKbps: transcodeBitrateKbps
+    })
+  });
+  if (res.ok) {
+    showToast(forceTranscode
+      ? `Synced radio audio will transcode to ${transcodeBitrateKbps} kbps MP3`
+      : "Forced MP3 transcoding disabled for synced radio audio");
+    refreshServerStatus();
+  } else {
+    showToast("Failed to save transcode setting");
+  }
+}
+
+async function stopRadioGCSync() {
+  const inp = document.getElementById("srvSyncWebhookInput");
+  const url = (inp?.value || _radioSyncWebhookUrl || "").trim();
+  const stopBtn = document.getElementById("srvRadioStopBtn");
+  if (!url) {
+    showToast("No RadioGC webhook URL configured");
+    return;
+  }
+  if (stopBtn) { stopBtn.dataset.stopping = "1"; stopBtn.disabled = true; stopBtn.textContent = "Stopping…"; }
+  try {
+    const res = await fetch("/api/v2/admin/sync/stop", {
+      method: "POST",
+      headers: { ...HEADERS, "Content-Type": "application/json" },
+      body: JSON.stringify({ webhookUrl: url })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok) {
+      showToast(d.error || `Stop sync failed (HTTP ${res.status})`);
+      return;
+    }
+    const msg = d.remote?.message || "Stop requested for RadioGC sync";
+    showToast(msg);
+    if (d.remote?.status) {
+      renderRadioGCLiveState(d.remote.status, null);
+    }
+    startRadioSyncFastPoll(700);
+  } finally {
+    if (stopBtn) { delete stopBtn.dataset.stopping; }
   }
 }
 
@@ -9634,39 +10104,53 @@ async function triggerRadioGCSync(forceFull = false) {
   const inp = document.getElementById("srvSyncWebhookInput");
   const url = (inp?.value || "").trim();
   const btn = document.getElementById(forceFull ? "srvRadioFullSyncBtn" : "srvRadioSyncBtn");
-  const statusEl = document.getElementById("srvRadioSyncText");
   const badge = document.getElementById("srvRadioSyncBadge");
   if (!url) {
     showToast("Enter RadioGC's webhook URL first (e.g. https://radiograncanaria.com/api/echo-sync/webhook)");
     inp?.focus();
     return;
   }
+  _radioSyncWebhookUrl = url;
+  const { forceTranscode, transcodeBitrateKbps } = getSrvSyncTranscodeValues();
   const origLabel = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "Triggering…"; }
+  if (btn) { btn.dataset.triggering = "1"; btn.disabled = true; btn.textContent = "Triggering…"; }
   if (badge) { badge.textContent = "TRIGGERING…"; badge.className = "badge amber"; }
   try {
     const res = await fetch("/api/v2/admin/sync/trigger", {
       method: "POST",
       headers: { ...HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify({ webhookUrl: url, forceFull: !!forceFull, saveUrl: true })
+      body: JSON.stringify({
+        webhookUrl: url,
+        forceFull: !!forceFull,
+        saveUrl: true,
+        forceTranscode,
+        transcodeBitrateKbps
+      })
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.ok) {
       const msg = d.error || `Sync trigger failed (HTTP ${res.status})`;
-      if (statusEl) statusEl.innerHTML = `<span style="color:var(--coral);">${esc(msg)}</span>`;
+      renderRadioGCLiveState(null, msg);
       showToast(msg);
       return;
     }
     const remoteMsg = d.remote?.already_running
       ? "RadioGC sync is already running in background."
       : (d.remote?.message || (forceFull ? "RadioGC full two-way sync started!" : "RadioGC two-way sync started!"));
-    if (statusEl) statusEl.innerHTML = `<span style="color:var(--mint);">${esc(remoteMsg)}</span> <span class="mono" style="color:var(--text-3);">(${new Date().toLocaleTimeString()})</span>`;
     showToast(remoteMsg);
-    setTimeout(refreshServerStatus, 1500);
-    setTimeout(refreshServerStatus, 5000);
+    if (d.remote?.status) {
+      const st = Object.assign({}, d.remote.status);
+      if (d.remote.started && !st.running) {
+        st.running = true;
+        st.phase = "handshake";
+        st.message = remoteMsg;
+      }
+      renderRadioGCLiveState(st, null);
+    }
+    _radioSyncWasRunning = true;
+    startRadioSyncFastPoll(700);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
-    setTimeout(refreshServerStatus, 800);
+    if (btn) { delete btn.dataset.triggering; btn.disabled = false; btn.textContent = origLabel; }
   }
 }
 

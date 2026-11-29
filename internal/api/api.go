@@ -192,6 +192,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/admin/status", s.requireAdmin(s.handleAdminStatus))
 	mux.HandleFunc("/api/v2/admin/scan", s.requireAdmin(s.handleAdminScan))
 	mux.HandleFunc("/api/v2/admin/sync/trigger", s.requireAdmin(s.handleAdminSyncTrigger))
+	mux.HandleFunc("/api/v2/admin/sync/stop", s.requireAdmin(s.handleAdminSyncStop))
+	mux.HandleFunc("/api/v2/admin/sync/remote-status", s.requireAdmin(s.handleAdminSyncRemoteStatus))
 	mux.HandleFunc("/api/v2/admin/settings", s.requireAdmin(s.handleAdminSettings))
 	mux.HandleFunc("/api/v2/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/v2/admin/editorial/enrich", s.requireAdmin(s.handleAdminEditorialEnrich))
@@ -537,10 +539,23 @@ func (s *Server) handleCatalogTrackStream(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Audio file missing on disk"})
 		return
 	}
-	if r.URL.Query().Get("transcode") == "1" {
+	syncForceTranscode, defaultSyncBitrate := s.cfg.EffectiveSyncTranscode()
+	wantsTranscode := r.URL.Query().Get("transcode") == "1"
+	isRadioClient := strings.HasPrefix(strings.ToLower(r.UserAgent()), "radiogc") || r.URL.Query().Get("radio") == "1"
+	if !wantsTranscode && isRadioClient && syncForceTranscode {
+		wantsTranscode = true
+	}
+	if wantsTranscode {
+		bitrateKbps := defaultSyncBitrate
+		if rawBR := strings.TrimSpace(r.URL.Query().Get("bitrate")); rawBR != "" {
+			if parsed, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(rawBR), "k")); err == nil && parsed >= 64 && parsed <= 320 {
+				bitrateKbps = parsed
+			}
+		}
 		if ffBin, err := exec.LookPath("ffmpeg"); err == nil {
 			w.Header().Set("Content-Type", "audio/mpeg")
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Echo-Transcode-Bitrate", strconv.Itoa(bitrateKbps))
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -550,7 +565,7 @@ func (s *Server) handleCatalogTrackStream(w http.ResponseWriter, r *http.Request
 				"-i", fullPath,
 				"-vn",
 				"-c:a", "libmp3lame",
-				"-b:a", "320k",
+				"-b:a", fmt.Sprintf("%dk", bitrateKbps),
 				"-f", "mp3",
 				"pipe:1",
 			)
@@ -956,23 +971,26 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	if syncClients == nil {
 		syncClients = []db.SyncClientStatus{}
 	}
+	syncForceTranscode, syncTranscodeBitrate := s.cfg.EffectiveSyncTranscode()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"serverName":      s.cfg.ServerName,
-		"pairingPIN":      s.cfg.PairingPIN,
-		"advertiseHost":   s.cfg.EffectiveAdvertiseHost(),
-		"apiPort":         s.cfg.APIPort,
-		"partyPort":       s.cfg.PartyHTTPPort,
-		"partyHTTPSPort":  s.cfg.PartyHTTPSPort,
-		"scanStatus":      s.idx.Status(),
-		"editorialStatus": edStatus,
-		"editorialMeta":   edMeta,
-		"analysisStatus":  analysisStatus,
-		"backfillStatus":  backfillStatus,
-		"lidarrStatus":    lidarrStatus,
-		"partyStatus":     s.party.Status(),
-		"syncWebhookURL":  s.cfg.SyncWebhookURL,
-		"syncClients":     syncClients,
-		"libraries":       out,
+		"serverName":               s.cfg.ServerName,
+		"pairingPIN":               s.cfg.PairingPIN,
+		"advertiseHost":            s.cfg.EffectiveAdvertiseHost(),
+		"apiPort":                  s.cfg.APIPort,
+		"partyPort":                s.cfg.PartyHTTPPort,
+		"partyHTTPSPort":           s.cfg.PartyHTTPSPort,
+		"scanStatus":               s.idx.Status(),
+		"editorialStatus":          edStatus,
+		"editorialMeta":            edMeta,
+		"analysisStatus":           analysisStatus,
+		"backfillStatus":           backfillStatus,
+		"lidarrStatus":             lidarrStatus,
+		"partyStatus":              s.party.Status(),
+		"syncWebhookURL":           s.cfg.SyncWebhookURL,
+		"syncForceTranscode":       syncForceTranscode,
+		"syncTranscodeBitrateKbps": syncTranscodeBitrate,
+		"syncClients":              syncClients,
+		"libraries":                out,
 	})
 }
 
@@ -988,9 +1006,11 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			MirrorToShare      *bool    `json:"mirrorToShare"`
 			LidarrURL               *string  `json:"lidarrURL"`
 			LidarrAPIKey            *string  `json:"lidarrAPIKey"`
-			LidarrPollEnabled       *bool    `json:"lidarrPollEnabled"`
-			SyncWebhookURL          *string  `json:"syncWebhookURL"`
-			AdvancedAnalysisEnabled *bool    `json:"advancedAnalysisEnabled"`
+			LidarrPollEnabled        *bool    `json:"lidarrPollEnabled"`
+			SyncWebhookURL           *string  `json:"syncWebhookURL"`
+			SyncForceTranscode       *bool    `json:"syncForceTranscode"`
+			SyncTranscodeBitrateKbps *int     `json:"syncTranscodeBitrateKbps"`
+			AdvancedAnalysisEnabled  *bool    `json:"advancedAnalysisEnabled"`
 			MetadataBackfillModel   *string  `json:"metadataBackfillModel"`
 			AutoMetadataBackfill    *bool    `json:"autoMetadataBackfill"`
 			NormEnabled             *bool    `json:"normEnabled"`
@@ -1086,6 +1106,20 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SyncWebhookURL != nil {
 			s.cfg.SyncWebhookURL = strings.TrimSpace(*req.SyncWebhookURL)
+		}
+		if req.SyncForceTranscode != nil {
+			b := *req.SyncForceTranscode
+			s.cfg.SyncForceTranscode = &b
+		}
+		if req.SyncTranscodeBitrateKbps != nil {
+			kbps := *req.SyncTranscodeBitrateKbps
+			if kbps < 64 {
+				kbps = 64
+			}
+			if kbps > 320 {
+				kbps = 320
+			}
+			s.cfg.SyncTranscodeBitrateKbps = kbps
 		}
 		if req.AdvancedAnalysisEnabled != nil {
 			s.cfg.AdvancedAnalysisEnabled = *req.AdvancedAnalysisEnabled
@@ -1253,20 +1287,23 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	djCfg := s.cfg.DJ
 	config.NormalizeDJConfig(&djCfg)
 	normTargetDB, normEnabled := s.cfg.EffectiveNormTargetDB()
+	syncForceTranscode, syncTranscodeBitrate := s.cfg.EffectiveSyncTranscode()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                      true,
-		"serverName":              s.cfg.ServerName,
-		"pairingPIN":              s.cfg.PairingPIN,
-		"advertiseHost":           s.cfg.EffectiveAdvertiseHost(),
-		"scanInterval":            s.cfg.ScanIntervalS,
-		"shardCount":              s.cfg.ShardCount,
-		"autoFetchEditorial":      s.cfg.AutoFetchEditorial,
-		"mirrorToShare":           s.cfg.MirrorToShare,
-		"lidarrURL":               s.cfg.LidarrURL,
-		"hasLidarrAPIKey":         strings.TrimSpace(s.cfg.LidarrAPIKey) != "",
-		"lidarrAPIKeyMask":        maskSecret(s.cfg.LidarrAPIKey),
-		"lidarrPollEnabled":       s.cfg.LidarrPollEnabled,
-		"syncWebhookURL":          s.cfg.SyncWebhookURL,
+		"ok":                       true,
+		"serverName":               s.cfg.ServerName,
+		"pairingPIN":               s.cfg.PairingPIN,
+		"advertiseHost":            s.cfg.EffectiveAdvertiseHost(),
+		"scanInterval":             s.cfg.ScanIntervalS,
+		"shardCount":               s.cfg.ShardCount,
+		"autoFetchEditorial":       s.cfg.AutoFetchEditorial,
+		"mirrorToShare":            s.cfg.MirrorToShare,
+		"lidarrURL":                s.cfg.LidarrURL,
+		"hasLidarrAPIKey":          strings.TrimSpace(s.cfg.LidarrAPIKey) != "",
+		"lidarrAPIKeyMask":         maskSecret(s.cfg.LidarrAPIKey),
+		"lidarrPollEnabled":        s.cfg.LidarrPollEnabled,
+		"syncWebhookURL":           s.cfg.SyncWebhookURL,
+		"syncForceTranscode":       syncForceTranscode,
+		"syncTranscodeBitrateKbps": syncTranscodeBitrate,
 		"advancedAnalysisEnabled": s.cfg.AdvancedAnalysisEnabled,
 		"metadataBackfillModel":   s.cfg.MetadataBackfillModel,
 		"autoMetadataBackfill":    s.cfg.AutoMetadataBackfill,

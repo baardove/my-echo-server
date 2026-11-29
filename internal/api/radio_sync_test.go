@@ -393,13 +393,28 @@ func TestArtworkAndTrackStreamRangeAndHeadSupport(t *testing.T) {
 		t.Fatalf("Range stream failed: status=%d len=%d", trRec.Code, trRec.Body.Len())
 	}
 
-	// HEAD /api/v1/catalog/track/{key}?transcode=1
+	// HEAD /api/v1/catalog/track/{key}?transcode=1 (defaults to 192 kbps)
 	thReq := httptest.NewRequest(http.MethodHead, "/api/v1/catalog/track/track-stream-1?transcode=1", nil)
 	thReq.Header.Set("X-Echo-Token", pin)
 	thRec := httptest.NewRecorder()
 	handler.ServeHTTP(thRec, thReq)
 	if thRec.Code != http.StatusOK {
 		t.Fatalf("HEAD transcode failed: status=%d", thRec.Code)
+	}
+	if got := thRec.Header().Get("X-Echo-Transcode-Bitrate"); got != "" && got != "192" {
+		t.Fatalf("expected default transcode bitrate 192, got %q", got)
+	}
+
+	// HEAD /api/v1/catalog/track/{key}?transcode=1&bitrate=256
+	th256Req := httptest.NewRequest(http.MethodHead, "/api/v1/catalog/track/track-stream-1?transcode=1&bitrate=256", nil)
+	th256Req.Header.Set("X-Echo-Token", pin)
+	th256Rec := httptest.NewRecorder()
+	handler.ServeHTTP(th256Rec, th256Req)
+	if th256Rec.Code != http.StatusOK {
+		t.Fatalf("HEAD transcode 256 failed: status=%d", th256Rec.Code)
+	}
+	if got := th256Rec.Header().Get("X-Echo-Transcode-Bitrate"); got != "" && got != "256" {
+		t.Fatalf("expected custom transcode bitrate 256, got %q", got)
 	}
 }
 
@@ -442,5 +457,71 @@ func TestAdminSyncTriggerCallsWebhookWithEchoToken(t *testing.T) {
 	}
 	if srv.cfg.SyncWebhookURL != hookSrv.URL {
 		t.Fatalf("expected saved SyncWebhookURL %q, got %q", hookSrv.URL, srv.cfg.SyncWebhookURL)
+	}
+}
+
+func TestAdminSyncRemoteStatusFetchesLiveProgress(t *testing.T) {
+	srv, _, _, _, pin := newTestERSPServer(t)
+	handler := srv.Handler()
+
+	var gotMethod, gotToken string
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotToken = r.Header.Get("X-Echo-Token")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"status":{"running":true,"phase":"upsert_tracks","progress":500,"total":1200,"elapsed_sec":7,"message":"Matching & syncing tracks (500/1,200 · 14 new · 486 matched)...","current_summary":{"tracksPulled":1200,"tracksCreated":14,"tracksUpdated":480,"tracksLinked":6,"tracksRemoved":0}}}`))
+	}))
+	defer hookSrv.Close()
+
+	srv.cfg.SyncWebhookURL = hookSrv.URL
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/admin/sync/remote-status", nil)
+	req.Header.Set("X-Echo-Token", pin)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remote-status HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotMethod != http.MethodGet || gotToken != pin {
+		t.Fatalf("expected GET with X-Echo-Token=%q, got method=%q token=%q", pin, gotMethod, gotToken)
+	}
+	var out struct {
+		OK         bool           `json:"ok"`
+		Configured bool           `json:"configured"`
+		Status     map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !out.OK || !out.Configured || out.Status["running"] != true || out.Status["phase"] != "upsert_tracks" {
+		t.Fatalf("unexpected remote-status payload: %+v", out)
+	}
+}
+
+func TestAdminSyncStopSendsStopWebhook(t *testing.T) {
+	srv, _, _, _, pin := newTestERSPServer(t)
+	handler := srv.Handler()
+
+	var gotEvent, gotToken string
+	var gotBody map[string]any
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotEvent = r.Header.Get("X-Echo-Event")
+		gotToken = r.Header.Get("X-Echo-Token")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"stopping":true,"message":"Stop requested for RadioGC sync"}`))
+	}))
+	defer hookSrv.Close()
+
+	srv.cfg.SyncWebhookURL = hookSrv.URL
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/admin/sync/stop", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set("X-Echo-Token", pin)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin sync stop status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotToken != pin || gotEvent != "sync.stop" || gotBody["action"] != "stop" {
+		t.Fatalf("unexpected stop webhook: token=%q event=%q body=%+v", gotToken, gotEvent, gotBody)
 	}
 }

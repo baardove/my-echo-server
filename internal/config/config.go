@@ -376,8 +376,10 @@ type Config struct {
 	LidarrURL               string          `json:"lidarrURL,omitempty"`
 	LidarrAPIKey            string          `json:"lidarrAPIKey,omitempty"`
 	LidarrPollEnabled       bool            `json:"lidarrPollEnabled"`
-	SyncWebhookURL          string          `json:"syncWebhookURL,omitempty"`
-	AdvancedAnalysisEnabled bool            `json:"advancedAnalysisEnabled"`
+	SyncWebhookURL           string          `json:"syncWebhookURL,omitempty"`
+	SyncForceTranscode       *bool           `json:"syncForceTranscode,omitempty"`
+	SyncTranscodeBitrateKbps int             `json:"syncTranscodeBitrateKbps,omitempty"`
+	AdvancedAnalysisEnabled  bool            `json:"advancedAnalysisEnabled"`
 	MetadataBackfillModel   string          `json:"metadataBackfillModel,omitempty"`
 	AutoMetadataBackfill    bool            `json:"autoMetadataBackfill,omitempty"`
 	NormEnabled             *bool           `json:"normEnabled,omitempty"`
@@ -404,6 +406,23 @@ func (c *Config) EffectiveNormTargetDB() (float64, bool) {
 		t = -14.0
 	}
 	return t, true
+}
+
+// EffectiveSyncTranscode returns whether synced radio tracks must be transcoded to MP3
+// (true by default) and the target MP3 bitrate in kbps (default 192, clamped 64..320).
+func (c *Config) EffectiveSyncTranscode() (bool, int) {
+	enabled := true
+	bitrate := 192
+	if c == nil {
+		return enabled, bitrate
+	}
+	if c.SyncForceTranscode != nil {
+		enabled = *c.SyncForceTranscode
+	}
+	if c.SyncTranscodeBitrateKbps >= 64 && c.SyncTranscodeBitrateKbps <= 320 {
+		bitrate = c.SyncTranscodeBitrateKbps
+	}
+	return enabled, bitrate
 }
 
 func (c *Config) FindUserByUsername(username string) *UserAccount {
@@ -505,6 +524,13 @@ func Load() (*Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("ECHO_SYNC_WEBHOOK_URL")); v != "" {
 		cfg.SyncWebhookURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ECHO_SYNC_FORCE_TRANSCODE")); v != "" {
+		b := v != "0" && strings.ToLower(v) != "false"
+		cfg.SyncForceTranscode = &b
+	}
+	if v := envInt("ECHO_SYNC_TRANSCODE_BITRATE", 0); v >= 64 && v <= 320 {
+		cfg.SyncTranscodeBitrateKbps = v
 	}
 	if v := strings.TrimSpace(os.Getenv("ECHO_GEMINI_API_KEY")); v != "" {
 		cfg.DJ.GeminiAPIKey = v
