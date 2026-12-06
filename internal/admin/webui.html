@@ -3257,8 +3257,8 @@ function initWebAudio() {
       el.volume = 1.0; // GainNode now controls volume (allows true +6 dB loudness boost!)
     });
     audioCtx.addEventListener("statechange", () => {
-      if (audioCtx && audioCtx.state !== "running" && !userPaused && ((playbackMode === "dj" && djActive) || (playbackMode === "normal" && playIndex >= 0))) {
-        setTimeout(() => { if (!userPaused && audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {}); }, 350);
+      if (audioCtx && audioCtx.state !== "running" && !userPaused && hasStartedPlayback && ((playbackMode === "dj" && djActive) || (playbackMode === "normal" && playIndex >= 0))) {
+        setTimeout(() => { if (!userPaused && hasStartedPlayback && audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {}); }, 350);
       }
     });
     webAudioReady = true;
@@ -3306,10 +3306,64 @@ let djActionGen = 0;
 let djDragFromIdx = null;
 let isDraggingDJSlot = false;
 let userPaused = false;
+let hasStartedPlayback = false;
 let consecutiveTrackErrors = 0;
 let decksPrimed = false;
 let lastPlaybackProgressTs = 0;
 let lastPlaybackProgressSec = -1;
+
+function isDeckActivelyPlaying(deck) {
+  return !!deck && !deck.paused && !deck.ended && !!deck.src && deck.src !== SILENT_WAV_URI && deck.dataset.priming !== "1";
+}
+
+function isPlaybackActive() {
+  return djLiveStreamActive || isDeckActivelyPlaying(activeDeck) || (!!djSpeakingBreak && isDeckActivelyPlaying(djVoice));
+}
+
+function clearPendingRestoreResume() {
+  pendingRestoreResume = null;
+  document.getElementById("resumeBanner")?.classList.add("hidden");
+}
+
+function clearPlingTimers() {
+  [deckA, deckB, djVoice].forEach(el => {
+    if (el && el._plingTimers) {
+      el._plingTimers.forEach(t => clearTimeout(t));
+      el._plingTimers = null;
+    }
+  });
+}
+
+function markPlaybackStopped(opts = {}) {
+  userPaused = true;
+  hasStartedPlayback = false;
+  clearPendingRestoreResume();
+  clearPlingTimers();
+  clearTimeout(normalCrossfadeTimer);
+  normalCrossfadeTimer = null;
+  clearTimeout(djCrossfadeEndTimer);
+  djCrossfadeEndTimer = null;
+  clearTimeout(djBridgeMusicTimer);
+  djBridgeMusicTimer = null;
+  if (normalCrossfading) {
+    normalCrossfading = false;
+    renderCrossfadePill();
+  }
+  djTransitionLock = false;
+  djPendingTrackAfterIntro = null;
+  djWaitingForBreak = null;
+  if (opts.clearDJ) {
+    djActive = false;
+  }
+  if (opts.clearStream) {
+    stopDJLiveStream();
+    if (playbackMode === "stream") playbackMode = "normal";
+  }
+  renderPlayPauseButton(false);
+  updateTransportStreamLock();
+  syncPlayingRows();
+  savePersistentState(true);
+}
 
 // Tiny 1-sample silent WAV used once per session on first user gesture to unlock deckA/deckB/djVoice for Safari & Chrome autoplay
 const SILENT_WAV_URI = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -3321,6 +3375,7 @@ function primeAudioDecks() {
     if (el.src) return;
     try {
       const prevVol = getDeckVolume(el);
+      el.dataset.priming = "1";
       el.muted = true;
       el.src = SILENT_WAV_URI;
       const p = el.play();
@@ -3329,20 +3384,25 @@ function primeAudioDecks() {
           el.pause();
           el.removeAttribute("src");
           el.load();
+          delete el.dataset.priming;
           el.muted = false;
           setDeckVolume(el, prevVol);
         }).catch(() => {
           el.removeAttribute("src");
+          delete el.dataset.priming;
           el.muted = false;
           setDeckVolume(el, prevVol);
         });
       } else {
         el.pause();
         el.removeAttribute("src");
+        delete el.dataset.priming;
         el.muted = false;
         setDeckVolume(el, prevVol);
       }
-    } catch (e) {}
+    } catch (e) {
+      delete el.dataset.priming;
+    }
   });
 }
 window.addEventListener("pointerdown", primeAudioDecks, { once: true, capture: true });
@@ -3625,7 +3685,8 @@ function savePersistentState(force = false) {
       playQueue: playQueue.slice(0, 200),
       currentTrackObj,
       currentTime: curSec,
-      wasPlaying: !activeDeck.paused && !!activeDeck.src,
+      wasPlaying: !userPaused && hasStartedPlayback && isPlaybackActive(),
+      userPaused: !!userPaused,
       djActive,
       djCurrentIndex: djState?.currentIndex || 0,
       djProfileId: djState?.profileId || document.getElementById("djQuickProfileSelect")?.value || ""
@@ -3636,7 +3697,14 @@ function savePersistentState(force = false) {
 
 window.addEventListener("beforeunload", () => savePersistentState(true));
 window.addEventListener("pagehide", () => savePersistentState(true));
-document.addEventListener("visibilitychange", () => { if (document.hidden) savePersistentState(true); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    savePersistentState(true);
+  } else {
+    renderPlayPauseButton(isPlaybackActive());
+    syncPlayingRows();
+  }
+});
 
 // --- 5-Star Ratings Helper ---
 function renderStarsHTML(rating, kind, id) {
@@ -4474,6 +4542,7 @@ function switchTab(tab, keepArtistPage = false, opts = {}) {
     loadManagedUsers();
   }
   updateTransportStreamLock();
+  syncPlayingRows();
   savePersistentState(true);
   if (!opts.skipURL) syncBrowserURL({ replace: !!opts.replace });
 }
@@ -5280,7 +5349,7 @@ function renderTrackRow(tr, onPlay, opts = {}) {
 // Updates EVERY visible track row (Library, Album/Artist/Playlist/Queue Modals, DJ Playlist, Sidebar)
 function syncPlayingRows() {
   const activeID = currentTrackObj?.id || "";
-  const isActuallyPlaying = !activeDeck.paused && !!activeDeck.src;
+  const isActuallyPlaying = isPlaybackActive();
   const activeQueueIdx = playbackMode === "dj" ? (djState?.currentIndex ?? -1) : playIndex;
 
   document.querySelectorAll(".track-row[data-track-id], .mac-track-row[data-track-id]").forEach(row => {
@@ -7434,7 +7503,7 @@ function clearActiveQueue() {
     clearDJSession(false);
   } else {
     playQueue = []; playIndex = -1; currentTrackObj = null;
-    stopAllAudio(); updateQueueCount(); syncPlayingRows(); savePersistentState(true);
+    stopAllAudio(); updateQueueCount(); markPlaybackStopped({ clearDJ: true });
     closeModal();
   }
 }
@@ -7481,6 +7550,8 @@ function stopAllAudio() {
   try { deckA.pause(); } catch(e) {}
   try { deckB.pause(); } catch(e) {}
   try { djVoice.pause(); } catch(e) {}
+  clearPendingRestoreResume();
+  clearPlingTimers();
   djSpeakingBreak = null;
   updateDJTeleprompterUI(null);
 }
@@ -8026,7 +8097,7 @@ function updateNowPlayingDisplay(tr) {
   const miniF = document.getElementById("miniFmtText");
   if (miniF) miniF.textContent = q || "";
   updateScrubberTimeLabels(activeDeck.currentTime || 0, tr.duration || 0);
-  renderPlayPauseButton(!activeDeck.paused && !!activeDeck.src);
+  renderPlayPauseButton(isPlaybackActive());
 
   // Sidebar update
   document.getElementById("sideArt").src = art;
@@ -8404,7 +8475,9 @@ function updateQueueCount() {
 function playAtIndex(idx, opts = {}) {
   if (idx < 0 || idx >= playQueue.length) return;
   primeAudioDecks();
+  clearPendingRestoreResume();
   userPaused = false;
+  hasStartedPlayback = true;
   playbackMode = "normal";
   djActive = false;
   djTransitionLock = false;
@@ -8418,7 +8491,7 @@ function playAtIndex(idx, opts = {}) {
   updateNowPlayingDisplay(tr);
 }
 function isStreamLockedMode() {
-  return djLiveStreamActive || (!IS_ADMIN && (playbackMode === "stream" || currentTab === "dj"));
+  return djLiveStreamActive || (!IS_ADMIN && (playbackMode === "stream" || (currentTab === "dj" && !isDeckActivelyPlaying(activeDeck))));
 }
 function updateTransportStreamLock() {
   const locked = isStreamLockedMode();
@@ -8433,7 +8506,7 @@ function updateTransportStreamLock() {
     scrub.style.pointerEvents = locked ? "none" : "";
     scrub.title = locked ? "Live radio stream — seeking disabled" : "";
   }
-  renderPlayPauseButton(djLiveStreamActive || (!activeDeck.paused && !!activeDeck.src));
+  renderPlayPauseButton(isPlaybackActive());
 }
 
 function togglePlay() {
@@ -8445,34 +8518,45 @@ function togglePlay() {
   if (playbackMode === "dj" && djState?.slots?.length) {
     if (djSpeakingBreak && djVoice.src) {
       if (djVoice.paused) {
+        clearPendingRestoreResume();
         userPaused = false;
+        hasStartedPlayback = true;
         djVoice.play().catch(() => {});
         if (activeDeck.src && !djPendingTrackAfterIntro) activeDeck.play().catch(() => {});
+        savePersistentState(true);
       } else {
-        userPaused = true;
         djVoice.pause();
         if (!activeDeck.paused) activeDeck.pause();
+        if (!standbyDeck.paused) standbyDeck.pause();
+        markPlaybackStopped();
       }
-      syncPlayingRows();
       return;
     }
     if (!activeDeck.src) { playDJSlot(djState.currentIndex || 0, true); return; }
     if (activeDeck.paused) {
+      clearPendingRestoreResume();
       userPaused = false;
+      hasStartedPlayback = true;
       activeDeck.play().catch(() => {});
+      savePersistentState(true);
     } else {
-      userPaused = true;
       activeDeck.pause();
+      if (!standbyDeck.paused) standbyDeck.pause();
+      markPlaybackStopped();
     }
     return;
   }
   if (!activeDeck.src && playQueue.length) { playAtIndex(playIndex >= 0 && playIndex < playQueue.length ? playIndex : 0); return; }
   if (activeDeck.paused) {
+    clearPendingRestoreResume();
     userPaused = false;
+    hasStartedPlayback = true;
     activeDeck.play().catch(() => {});
+    savePersistentState(true);
   } else {
-    userPaused = true;
     activeDeck.pause();
+    if (!standbyDeck.paused) standbyDeck.pause();
+    markPlaybackStopped();
   }
 }
 function nextTrack() {
@@ -8619,7 +8703,7 @@ function schedulePlingResume(el, isVoice = false) {
   }
   // Retry at 350ms, 1000ms, and 2200ms so playback resumes cleanly even after long notification chimes!
   el._plingTimers = [350, 1000, 2200].map(delayMs => setTimeout(() => {
-    if (userPaused || pendingRestoreResume || djTransitionLock) return;
+    if (userPaused || !hasStartedPlayback || pendingRestoreResume || djTransitionLock) return;
     if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
     if (isVoice) {
       if (djSpeakingBreak && el.paused && !el.ended && el.src) {
@@ -8627,7 +8711,7 @@ function schedulePlingResume(el, isVoice = false) {
       }
       return;
     }
-    if (el === activeDeck && el.paused && !el.ended && !djPendingTrackAfterIntro && el.src && el.src !== SILENT_WAV_URI) {
+    if (el === activeDeck && el.paused && !el.ended && !djPendingTrackAfterIntro && el.src && el.src !== SILENT_WAV_URI && el.dataset.priming !== "1") {
       const wantPlaying = (playbackMode === "dj" && djActive) || (playbackMode === "normal" && playIndex >= 0);
       if (wantPlaying) {
         el.play().catch(err => {
@@ -8642,19 +8726,22 @@ function schedulePlingResume(el, isVoice = false) {
 
 function attachDeckListeners(deck) {
   deck.addEventListener("play", () => {
+    if (deck.dataset.priming === "1" || deck.src === SILENT_WAV_URI) return;
     if (deck !== activeDeck) return;
     if (deck._plingTimers) { deck._plingTimers.forEach(t => clearTimeout(t)); deck._plingTimers = null; }
     consecutiveTrackErrors = 0;
+    hasStartedPlayback = true;
+    userPaused = false;
     lastPlaybackProgressTs = Date.now();
     lastPlaybackProgressSec = deck.currentTime || 0;
     renderPlayPauseButton(true);
-    document.getElementById("resumeBanner").classList.add("hidden");
-    pendingRestoreResume = null;
+    clearPendingRestoreResume();
     updateMediaSessionMetadata(currentTrackObj);
     syncPlayingRows();
     savePersistentState(true);
   });
   deck.addEventListener("pause", () => {
+    if (deck.dataset.priming === "1" || deck.src === SILENT_WAV_URI) return;
     if (deck !== activeDeck) return;
     if (!djSpeakingBreak || djVoice.paused) {
       renderPlayPauseButton(false);
@@ -8662,7 +8749,7 @@ function attachDeckListeners(deck) {
     syncPlayingRows();
     savePersistentState(true);
     // Recover automatically from involuntary OS/browser/notification pauses!
-    if (!userPaused && !deck.ended && !djTransitionLock && !djPendingTrackAfterIntro && !pendingRestoreResume && deck.src && deck.src !== SILENT_WAV_URI) {
+    if (!userPaused && hasStartedPlayback && !deck.ended && !djTransitionLock && !djPendingTrackAfterIntro && !pendingRestoreResume && deck.src && deck.src !== SILENT_WAV_URI) {
       const wantPlaying = (playbackMode === "dj" && djActive) || (playbackMode === "normal" && playIndex >= 0);
       if (wantPlaying) {
         schedulePlingResume(deck, false);
@@ -8675,17 +8762,21 @@ function attachDeckListeners(deck) {
     handleDeckDecodeError(deck, currentTrackObj);
   });
   deck.addEventListener("ended", () => {
+    if (deck.dataset.priming === "1" || deck.src === SILENT_WAV_URI) return;
     if (deck !== activeDeck) return;
     if (playbackMode === "dj" && djActive) {
       djTransitionLock = false;
       triggerDJTransitionToNext();
     } else if (repeatMode === "one" && playIndex >= 0 && playIndex < playQueue.length) {
       playAtIndex(playIndex);
+    } else if (!isShuffled && playIndex + 1 >= playQueue.length && repeatMode !== "all") {
+      markPlaybackStopped();
     } else {
       nextTrack();
     }
   });
   deck.addEventListener("timeupdate", () => {
+    if (deck.dataset.priming === "1" || deck.src === SILENT_WAV_URI) return;
     if (deck !== activeDeck) return;
     if (!deck.paused && Math.abs((deck.currentTime || 0) - lastPlaybackProgressSec) > 0.05) {
       lastPlaybackProgressTs = Date.now();
@@ -8744,7 +8835,12 @@ if ("mediaSession" in navigator) {
   try {
     // Deliberately do NOT register a "pause" handler that sets userPaused=true — browsers fire
     // mediaSession "pause" on notification/tab audio-focus interruptions!
-    navigator.mediaSession.setActionHandler("play", () => { userPaused = false; togglePlay(); });
+    navigator.mediaSession.setActionHandler("play", () => {
+      clearPendingRestoreResume();
+      userPaused = false;
+      hasStartedPlayback = true;
+      togglePlay();
+    });
     navigator.mediaSession.setActionHandler("previoustrack", () => prevTrack());
     navigator.mediaSession.setActionHandler("nexttrack", () => nextTrack());
   } catch (e) {}
@@ -8752,7 +8848,7 @@ if ("mediaSession" in navigator) {
 
 // Playback Watchdog: recovers cleanly from system plings / audio interruptions or stalled streams
 setInterval(() => {
-  if (userPaused || pendingRestoreResume || djTransitionLock) return;
+  if (userPaused || !hasStartedPlayback || pendingRestoreResume || djTransitionLock) return;
   if (audioCtx && audioCtx.state !== "running") {
     audioCtx.resume().catch(() => {});
   }
@@ -9652,6 +9748,7 @@ async function clearDJSession(confirmed = false) {
 
   djActive = false;
   stopAllAudio();
+  markPlaybackStopped({ clearDJ: true });
   const res = await fetch("/api/v2/dj/queue/action", {
     method: "POST",
     headers: { ...HEADERS, "Content-Type": "application/json" },
@@ -9675,11 +9772,9 @@ function previewDJBreak(url, kind) {
 
 function toggleDJBroadcast() {
   if (djActive) {
-    userPaused = true;
-    djActive = false;
     stopAllAudio();
+    markPlaybackStopped({ clearDJ: true });
     renderDJHeader();
-    syncPlayingRows();
     showToast("DJ Broadcast stopped");
     return;
   }
@@ -9718,7 +9813,9 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
   cancelVolumeRamp(deckA);
   cancelVolumeRamp(deckB);
   primeAudioDecks();
+  clearPendingRestoreResume();
   userPaused = false;
+  hasStartedPlayback = true;
   const myGen = ++djActionGen;
 
   playbackMode = "dj";
@@ -9802,7 +9899,9 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
 async function playDJSlot(idx, playIntroIfReady, opts = {}) {
   if (!djState?.slots?.length || idx < 0 || idx >= djState.slots.length) return;
   primeAudioDecks();
+  clearPendingRestoreResume();
   userPaused = false;
+  hasStartedPlayback = true;
   const myGen = ++djActionGen;
   clearTimeout(djBridgeMusicTimer);
   djBridgeMusicTimer = null;
@@ -11646,8 +11745,9 @@ async function triggerServerScan() {
 function resumeRestoredPlayback() {
   if (!pendingRestoreResume) return;
   const targetTime = pendingRestoreResume.timeSec || 0;
-  document.getElementById("resumeBanner").classList.add("hidden");
-  pendingRestoreResume = null;
+  clearPendingRestoreResume();
+  userPaused = false;
+  hasStartedPlayback = true;
   if (targetTime > 0 && isFinite(activeDeck.duration) && targetTime < activeDeck.duration) {
     try { activeDeck.currentTime = targetTime; } catch (e) {}
   }
@@ -11768,7 +11868,11 @@ async function restorePersistentState(hasInitialHash = false) {
     activeDeck.src = streamURL(restoreTrack.id);
     setDeckVolume(activeDeck, effectiveTrackVol(restoreTrack, false));
 
-    const shouldAutoResume = !!(saved.wasPlaying || (saved.playbackMode === "dj" && saved.djActive));
+    const shouldAutoResume = !saved.userPaused && !!saved.wasPlaying;
+    if (!shouldAutoResume) {
+      userPaused = true;
+      hasStartedPlayback = false;
+    }
     const seekAndMaybePlay = () => {
       if (resumeTime > 0 && isFinite(activeDeck.duration) && resumeTime < activeDeck.duration - 1) {
         try { activeDeck.currentTime = resumeTime; } catch (e) {}
@@ -11777,19 +11881,16 @@ async function restorePersistentState(hasInitialHash = false) {
       document.getElementById("curTime").textContent = fmtDur(resumeTime);
       document.getElementById("totTime").textContent = "-" + fmtDur(Math.max(0, fullDur - resumeTime));
       if (shouldAutoResume) {
+        userPaused = false;
+        hasStartedPlayback = true;
         const p = activeDeck.play();
         if (p && typeof p.catch === "function") {
           p.catch(() => {
+            userPaused = true;
+            hasStartedPlayback = false;
             pendingRestoreResume = { timeSec: resumeTime, wasPlaying: true, title: restoreTrack.title };
             document.getElementById("resumeBannerText").innerHTML = `${ico("play")} Resume "${esc(restoreTrack.title)}" at ${fmtDur(resumeTime)}`;
             document.getElementById("resumeBanner").classList.remove("hidden");
-            const autoUnlock = () => {
-              window.removeEventListener("pointerdown", autoUnlock);
-              window.removeEventListener("keydown", autoUnlock);
-              if (pendingRestoreResume) resumeRestoredPlayback();
-            };
-            window.addEventListener("pointerdown", autoUnlock, { once: true });
-            window.addEventListener("keydown", autoUnlock, { once: true });
           });
         }
       }
@@ -11867,17 +11968,17 @@ function stopDJLiveStream() {
 }
 function toggleDJLiveStream() {
   if (djLiveStreamActive) {
-    stopDJLiveStream();
-    userPaused = true;
     activeDeck.pause();
     activeDeck.src = "";
+    markPlaybackStopped({ clearStream: true });
     document.getElementById("djOnAirBadge").textContent = djActive ? "ON AIR" : "STANDBY";
-    updateTransportStreamLock();
     showToast("Stopped Live DJ Radio Stream");
     return;
   }
   initWebAudio();
+  clearPendingRestoreResume();
   userPaused = false;
+  hasStartedPlayback = true;
   djActive = false;
   playbackMode = "stream";
   stopAllAudio();

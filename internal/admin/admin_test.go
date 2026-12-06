@@ -153,3 +153,30 @@ func TestWebUICrossfadeDurationRespectedAcrossTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestWebUIPlayStateClearedOnStopAndPreservedAcrossTabs(t *testing.T) {
+	html := string(webUIHTML)
+	for _, want := range []string{
+		`function isDeckActivelyPlaying(deck)`,
+		`function isPlaybackActive()`,
+		`function markPlaybackStopped(opts = {})`,
+		`let hasStartedPlayback = false;`,
+		`userPaused: !!userPaused`,
+		`const shouldAutoResume = !saved.userPaused && !!saved.wasPlaying;`,
+		`deck.dataset.priming === "1"`,
+		`if (userPaused || !hasStartedPlayback || pendingRestoreResume || djTransitionLock) return;`,
+		`updateTransportStreamLock();` + "\n  syncPlayingRows();",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected webui.html to contain %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`window.addEventListener("pointerdown", autoUnlock`,
+		`window.addEventListener("keydown", autoUnlock`,
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("webui.html should not hijack arbitrary input to auto-resume via %q", forbidden)
+		}
+	}
+}
