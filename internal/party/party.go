@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	mathrand "math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/baardove/my-echo-server/internal/artwork"
 	"github.com/baardove/my-echo-server/internal/config"
 	"github.com/baardove/my-echo-server/internal/db"
+	"github.com/baardove/my-echo-server/internal/editorial"
 	"github.com/google/uuid"
 )
 
@@ -28,16 +30,18 @@ var guestWebUIHTML []byte
 // Wire models matching Sources/EchoCore/Party/PartyModeServer.swift & tvOS/Sources/Models/TVModels.swift
 
 type TrackItem struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	Artist      string  `json:"artist"`
-	Album       string  `json:"album"`
-	Duration    float64 `json:"duration"`
-	Year        *int    `json:"year,omitempty"`
-	Format      string  `json:"format"`
-	ArtworkHash *string `json:"artworkHash,omitempty"`
-	InPlaylist  bool    `json:"inPlaylist"`
-	InUpNext    bool    `json:"inUpNext"`
+	ID               string  `json:"id"`
+	Title            string  `json:"title"`
+	Artist           string  `json:"artist"`
+	Album            string  `json:"album"`
+	Duration         float64 `json:"duration"`
+	Year             *int    `json:"year,omitempty"`
+	Format           string  `json:"format"`
+	ArtworkHash      *string `json:"artworkHash,omitempty"`
+	InPlaylist       bool    `json:"inPlaylist"`
+	InUpNext         bool    `json:"inUpNext"`
+	OnlinePopularity int     `json:"onlinePopularity,omitempty"`
+	UserRating       int     `json:"userRating,omitempty"`
 }
 
 type QueueEntry struct {
@@ -52,6 +56,7 @@ type QueueEntry struct {
 	PlannedPlayAt      *time.Time `json:"plannedPlayAt,omitempty"`
 	HasVoiceIntro      bool       `json:"hasVoiceIntro"`
 	VoiceIntroDuration *float64   `json:"voiceIntroDuration,omitempty"`
+	IsAutoExtended     bool       `json:"isAutoExtended,omitempty"`
 }
 
 type GuestPresence struct {
@@ -84,6 +89,7 @@ type PlaylistState struct {
 	LibraryTotalCount    int             `json:"libraryTotalCount"`
 	UpNextCount          int             `json:"upNextCount"`
 	AllowReRequestPlayed bool            `json:"allowReRequestPlayed"`
+	AutoExtendEnabled    bool            `json:"autoExtendEnabled"`
 	ChatEnabled          bool            `json:"chatEnabled"`
 	StreamingEnabled     bool            `json:"streamingEnabled"`
 	MaxIntroSeconds      int             `json:"maxIntroSeconds"`
@@ -154,6 +160,7 @@ type persistedQueueItem struct {
 	AddedAt            time.Time `json:"addedAt"`
 	IntroPath          string    `json:"introPath,omitempty"`
 	VoiceIntroDuration float64   `json:"voiceIntroDuration,omitempty"`
+	IsAutoExtended     bool      `json:"isAutoExtended,omitempty"`
 }
 
 type persistedSession struct {
@@ -163,27 +170,59 @@ type persistedSession struct {
 	CurrentIndex         int                  `json:"currentIndex"`
 	CurrentTime          float64              `json:"currentTime"`
 	AllowReRequestPlayed bool                 `json:"allowReRequestPlayed"`
+	AutoExtendEnabled    *bool                `json:"autoExtendEnabled,omitempty"`
 	ChatEnabled          bool                 `json:"chatEnabled"`
 	StreamingEnabled     bool                 `json:"streamingEnabled"`
 	MaxIntroSeconds      int                  `json:"maxIntroSeconds"`
 	Queue                []persistedQueueItem `json:"queue"`
+	RecentPlayedIDs      []string             `json:"recentPlayedIds,omitempty"`
 	Chat                 []ChatMessage        `json:"chat"`
 }
 
 type indexedEntry struct {
-	rec              db.TrackRecord
-	effectiveID      string
-	fullPath         string
-	displayArtist    string
-	displayAlbum     string
-	formatBadge      string
-	titleLower       string
-	artistLower      string
-	albumArtistLower string
-	albumLower       string
-	genreLower       string
-	yearString       string
-	arrivalUnix      int64
+	rec                db.TrackRecord
+	effectiveID        string
+	fullPath           string
+	displayArtist      string
+	displayAlbum       string
+	formatBadge        string
+	titleLower         string
+	artistLower        string
+	albumArtistLower   string
+	albumLower         string
+	genreLower         string
+	yearString         string
+	arrivalUnix        int64
+	titleFold          string
+	titleNorm          string
+	titleCompact       string
+	titleWords         []string
+	artistFold         string
+	artistNorm         string
+	artistCompact      string
+	artistWords        []string
+	albumArtistFold    string
+	albumArtistNorm    string
+	albumArtistCompact string
+	albumArtistWords   []string
+	albumFold          string
+	albumNorm          string
+	albumCompact       string
+	albumWords         []string
+	genreFold          string
+	tagsFold           []string
+	nationalityFold    string
+	audienceFold       []string
+	year               int
+	bpm                float64
+	energy             float64
+	userRating         int
+	userPlayCount      int
+	onlinePopularity   int
+	onlineListeners    int
+	onlinePlayCount    int
+	artistFans         int
+	popularityScore    int
 }
 
 type guestRec struct {
@@ -210,6 +249,7 @@ type Engine struct {
 	stateUpdatedAt       time.Time
 	revision             int
 	allowReRequestPlayed bool
+	autoExtendEnabled    bool
 	chatEnabled          bool
 	streamingEnabled     bool
 	maxIntroSeconds      int
@@ -219,9 +259,11 @@ type Engine struct {
 	activeRendererName string
 	rendererLastSeen   time.Time
 
-	queue  []persistedQueueItem
-	chat   []ChatMessage
-	guests map[string]*guestRec
+	queue           []persistedQueueItem
+	recentPlayedIDs []string
+	chat            []ChatMessage
+	guests          map[string]*guestRec
+	rng             *mathrand.Rand
 
 	entries        []indexedEntry
 	entryByID      map[string]int
@@ -239,11 +281,13 @@ func NewEngine(cfg *config.Config, store *db.Store, artCache *artwork.Cache) *En
 		currentIndex:         -1,
 		stateUpdatedAt:       time.Now().UTC(),
 		allowReRequestPlayed: true,
+		autoExtendEnabled:    true,
 		chatEnabled:          true,
 		streamingEnabled:     true,
 		maxIntroSeconds:      15,
 		httpsPort:            cfg.PartyHTTPSPort,
 		guests:               make(map[string]*guestRec),
+		rng:                  mathrand.New(mathrand.NewSource(time.Now().UnixNano())),
 		entryByID:            make(map[string]int),
 	}
 	e.loadPersisted()
@@ -262,6 +306,28 @@ func (e *Engine) ReloadCatalog() {
 	if err != nil {
 		return
 	}
+
+	statsMap := make(map[string]db.SharedTrackStats)
+	if statsList, err := e.store.ListTrackStats(); err == nil {
+		for _, st := range statsList {
+			statsMap[st.TrackID] = st
+		}
+	}
+	analysisMap, _ := e.store.ListTrackAnalysisMap()
+
+	albEdMap := make(map[string]db.AlbumEditorial)
+	if eds, err := e.store.ListAlbumEditorial(); err == nil {
+		for _, ed := range eds {
+			albEdMap[strings.ToLower(strings.TrimSpace(ed.AlbumKey))] = ed
+		}
+	}
+	artEdMap := make(map[string]db.ArtistEditorial)
+	if eds, err := e.store.ListArtistEditorial(); err == nil {
+		for _, ed := range eds {
+			artEdMap[strings.ToLower(strings.TrimSpace(ed.ArtistKey))] = ed
+		}
+	}
+
 	rootByLib := make(map[string]string, len(e.cfg.Libraries))
 	for _, lib := range e.cfg.Libraries {
 		rootByLib[lib.ID] = lib.Path
@@ -290,29 +356,189 @@ func (e *Engine) ReloadCatalog() {
 			genre = strings.ToLower(*tr.Genre)
 		}
 		var yearStr string
+		yearVal := 0
 		if tr.Year != nil {
-			yearStr = strconv.Itoa(*tr.Year)
+			yearVal = *tr.Year
+			yearStr = strconv.Itoa(yearVal)
 		}
 		arr := tr.ModifiedAt.Unix()
 		if tr.AddedAt != nil && tr.AddedAt.Unix() > arr {
 			arr = tr.AddedAt.Unix()
 		}
 		effID := tr.EffectiveID()
+
+		// Lookup stats, analysis, and editorial signals
+		var userRating, userPlays, onlinePop, onlineListeners, onlinePlays, artistFans int
+		var stNat *string
+		var stAud []string
+		seenTags := make(map[string]bool)
+		var tagsFold []string
+		addTagFold := func(t string) {
+			tf := foldSearchText(t)
+			if tf == "" || seenTags[tf] {
+				return
+			}
+			seenTags[tf] = true
+			tagsFold = append(tagsFold, tf)
+		}
+		for _, t := range tr.Tags {
+			addTagFold(t)
+		}
+		for _, key := range []string{effID, tr.TrackKey, tr.LegacyID} {
+			if key == "" {
+				continue
+			}
+			if st, ok := statsMap[key]; ok {
+				if st.UserRating != nil && *st.UserRating > 0 {
+					userRating = *st.UserRating
+				}
+				userPlays = st.UserPlayCount
+				if st.OnlinePopularity != nil {
+					onlinePop = *st.OnlinePopularity
+				}
+				if st.OnlineListeners != nil {
+					onlineListeners = *st.OnlineListeners
+				}
+				if st.OnlinePlayCount != nil {
+					onlinePlays = *st.OnlinePlayCount
+				}
+				stNat = st.ArtistNationality
+				stAud = st.Audience
+				for _, t := range st.Tags {
+					addTagFold(t)
+				}
+				break
+			}
+		}
+
+		var bpm, energy float64
+		if an, ok := analysisMap[tr.TrackKey]; ok {
+			bpm = an.BPM
+			energy = an.Energy
+			if genre == "" && an.Genre != "" {
+				genre = strings.ToLower(an.Genre)
+			}
+			for _, t := range an.Tags {
+				addTagFold(t)
+			}
+		}
+
+		albKey := strings.ToLower(dispAlbum)
+		var albNat *string
+		var albAud []string
+		var albArtSummary *string
+		if aed, ok := albEdMap[albKey]; ok {
+			albNat = aed.ArtistNationality
+			albAud = aed.Audience
+			albArtSummary = aed.ArtistSummary
+			if aed.ArtistFans != nil && *aed.ArtistFans > artistFans {
+				artistFans = *aed.ArtistFans
+			}
+			for _, g := range aed.Genres {
+				if genre == "" {
+					genre = strings.ToLower(g)
+				}
+				addTagFold(g)
+			}
+		}
+
+		var artNat *string
+		var artAud []string
+		var artSummary *string
+		var artFansPtr *int
+		for _, akey := range []string{
+			strings.ToLower(strings.TrimSpace(tr.AlbumArtist)),
+			strings.ToLower(strings.TrimSpace(dispArtist)),
+			editorial.PrimaryArtistKey(tr.AlbumArtist),
+			editorial.PrimaryArtistKey(dispArtist),
+		} {
+			if akey == "" {
+				continue
+			}
+			if aed, ok := artEdMap[akey]; ok {
+				artNat = aed.ArtistNationality
+				artAud = aed.Audience
+				artSummary = aed.Summary
+				artFansPtr = aed.Fans
+				if aed.Fans != nil && *aed.Fans > artistFans {
+					artistFans = *aed.Fans
+				}
+				break
+			}
+		}
+
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			stNat, stAud,
+			tr.ArtistNationality, tr.Audience,
+			albNat, albAud, albArtSummary, nil,
+			artNat, artAud, artSummary, artFansPtr,
+		)
+		var audFold []string
+		for _, a := range aud {
+			if af := foldSearchText(a); af != "" {
+				audFold = append(audFold, af)
+			}
+		}
+		if yearVal >= 1950 {
+			addTagFold(fmt.Sprintf("%ds", (yearVal/10)*10))
+		}
+
+		titleFold := foldSearchText(tr.Title)
+		titleNorm := normalizeWordsText(titleFold)
+		artistFold := foldSearchText(dispArtist)
+		artistNorm := normalizeWordsText(artistFold)
+		albArtistFold := foldSearchText(tr.AlbumArtist)
+		albArtistNorm := normalizeWordsText(albArtistFold)
+		albumFold := foldSearchText(dispAlbum)
+		albumNorm := normalizeWordsText(albumFold)
+
+		popScore := computePopularityScore(onlinePop, onlineListeners, onlinePlays, userRating, userPlays, artistFans)
+
 		idx := len(entries)
 		entries = append(entries, indexedEntry{
-			rec:              tr,
-			effectiveID:      effID,
-			fullPath:         filepath.Join(root, filepath.FromSlash(tr.RelativePath)),
-			displayArtist:    dispArtist,
-			displayAlbum:     dispAlbum,
-			formatBadge:      formatDisplayBadge(tr.Format),
-			titleLower:       strings.ToLower(tr.Title),
-			artistLower:      strings.ToLower(dispArtist),
-			albumArtistLower: strings.ToLower(tr.AlbumArtist),
-			albumLower:       strings.ToLower(dispAlbum),
-			genreLower:       genre,
-			yearString:       yearStr,
-			arrivalUnix:      arr,
+			rec:                tr,
+			effectiveID:        effID,
+			fullPath:           filepath.Join(root, filepath.FromSlash(tr.RelativePath)),
+			displayArtist:      dispArtist,
+			displayAlbum:       dispAlbum,
+			formatBadge:        formatDisplayBadge(tr.Format),
+			titleLower:         strings.ToLower(tr.Title),
+			artistLower:        strings.ToLower(dispArtist),
+			albumArtistLower:   strings.ToLower(tr.AlbumArtist),
+			albumLower:         strings.ToLower(dispAlbum),
+			genreLower:         genre,
+			yearString:         yearStr,
+			arrivalUnix:        arr,
+			titleFold:          titleFold,
+			titleNorm:          titleNorm,
+			titleCompact:       compactAlnum(titleFold),
+			titleWords:         strings.Fields(titleNorm),
+			artistFold:         artistFold,
+			artistNorm:         artistNorm,
+			artistCompact:      compactAlnum(artistFold),
+			artistWords:        strings.Fields(artistNorm),
+			albumArtistFold:    albArtistFold,
+			albumArtistNorm:    albArtistNorm,
+			albumArtistCompact: compactAlnum(albArtistFold),
+			albumArtistWords:   strings.Fields(albArtistNorm),
+			albumFold:          albumFold,
+			albumNorm:          albumNorm,
+			albumCompact:       compactAlnum(albumFold),
+			albumWords:         strings.Fields(albumNorm),
+			genreFold:          foldSearchText(genre),
+			tagsFold:           tagsFold,
+			nationalityFold:    foldSearchText(nat),
+			audienceFold:       audFold,
+			year:               yearVal,
+			bpm:                bpm,
+			energy:             energy,
+			userRating:         userRating,
+			userPlayCount:      userPlays,
+			onlinePopularity:   onlinePop,
+			onlineListeners:    onlineListeners,
+			onlinePlayCount:    onlinePlays,
+			artistFans:         artistFans,
+			popularityScore:    popScore,
 		})
 		byID[effID] = idx
 		byID[tr.TrackKey] = idx
@@ -370,16 +596,23 @@ func (e *Engine) loadPersisted() {
 	e.currentIndex = ps.CurrentIndex
 	e.currentTime = ps.CurrentTime
 	e.allowReRequestPlayed = ps.AllowReRequestPlayed
+	if ps.AutoExtendEnabled != nil {
+		e.autoExtendEnabled = *ps.AutoExtendEnabled
+	} else {
+		e.autoExtendEnabled = true
+	}
 	e.chatEnabled = ps.ChatEnabled
 	e.streamingEnabled = ps.StreamingEnabled
 	if ps.MaxIntroSeconds > 0 {
 		e.maxIntroSeconds = ps.MaxIntroSeconds
 	}
 	e.queue = ps.Queue
+	e.recentPlayedIDs = ps.RecentPlayedIDs
 	e.chat = ps.Chat
 }
 
 func (e *Engine) persistLocked() {
+	ae := e.autoExtendEnabled
 	ps := persistedSession{
 		IsLive:               e.isLive,
 		PlaylistName:         e.playlistName,
@@ -387,10 +620,12 @@ func (e *Engine) persistLocked() {
 		CurrentIndex:         e.currentIndex,
 		CurrentTime:          e.currentTime,
 		AllowReRequestPlayed: e.allowReRequestPlayed,
+		AutoExtendEnabled:    &ae,
 		ChatEnabled:          e.chatEnabled,
 		StreamingEnabled:     e.streamingEnabled,
 		MaxIntroSeconds:      e.maxIntroSeconds,
 		Queue:                e.queue,
+		RecentPlayedIDs:      e.recentPlayedIDs,
 		Chat:                 e.chat,
 	}
 	if raw, err := json.Marshal(ps); err == nil {
@@ -480,6 +715,9 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 		if e.currentIndex >= 0 && e.currentIndex < len(e.queue) {
 			e.isPlaying = true
 			e.stateUpdatedAt = now
+			if e.autoExtendEnabled && e.upNextCountLocked() == 0 {
+				e.appendAutoExtendLocked(now)
+			}
 		}
 	case "pause":
 		e.advanceClockLocked(now)
@@ -494,15 +732,27 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 			}
 			if e.currentIndex >= 0 && e.currentIndex < len(e.queue) {
 				e.isPlaying = true
+				if e.autoExtendEnabled && e.upNextCountLocked() == 0 {
+					e.appendAutoExtendLocked(now)
+				}
 			}
 		}
 	case "next":
+		if e.currentIndex >= 0 && e.currentIndex < len(e.queue) {
+			e.recordPlayedLocked(e.queue[e.currentIndex].TrackID)
+		}
+		if e.currentIndex+1 >= len(e.queue) && e.autoExtendEnabled {
+			e.appendAutoExtendLocked(now)
+		}
 		if e.currentIndex+1 < len(e.queue) {
 			e.currentIndex++
 			e.currentTime = 0
 			e.isPlayingVoiceIntro = false
 			e.isPlaying = true
 			e.stateUpdatedAt = now
+			if e.autoExtendEnabled && e.upNextCountLocked() == 0 {
+				e.appendAutoExtendLocked(now)
+			}
 		} else {
 			e.isPlaying = false
 		}
@@ -524,6 +774,9 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 				e.isPlaying = true
 				e.isPlayingVoiceIntro = false
 				e.stateUpdatedAt = now
+				if e.autoExtendEnabled && e.upNextCountLocked() == 0 {
+					e.appendAutoExtendLocked(now)
+				}
 			}
 		}
 	case "removeIndex":
@@ -548,6 +801,7 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 	case "clearPlayed":
 		if e.currentIndex > 0 && e.currentIndex < len(e.queue) {
 			for i := 0; i < e.currentIndex; i++ {
+				e.recordPlayedLocked(e.queue[i].TrackID)
 				if e.queue[i].IntroPath != "" {
 					_ = os.Remove(e.queue[i].IntroPath)
 				}
@@ -555,6 +809,23 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 			e.queue = append([]persistedQueueItem(nil), e.queue[e.currentIndex:]...)
 			e.currentIndex = 0
 		}
+	case "autoExtendNow":
+		ent, ok := e.appendAutoExtendLocked(now)
+		if !ok {
+			return false, "No matching tracks available to auto-extend", e.snapshotStateLocked(now)
+		}
+		if !e.isLive {
+			e.isLive = true
+		}
+		if e.currentIndex < 0 {
+			e.currentIndex = 0
+			e.currentTime = 0
+			e.isPlaying = true
+			e.stateUpdatedAt = now
+		}
+		e.revision++
+		e.persistLocked()
+		return true, fmt.Sprintf("Auto-Extended queue with \"%s\"", ent.rec.Title), e.snapshotStateLocked(now)
 	case "hostChat":
 		if txt, ok := cmd["text"].(string); ok {
 			clean := sanitizeChatText(txt)
@@ -578,6 +849,13 @@ func (e *Engine) HandleHostCommand(cmd map[string]any) (bool, string, PlaylistSt
 	case "updateSettings":
 		if v, ok := cmd["allowReRequestPlayed"].(bool); ok {
 			e.allowReRequestPlayed = v
+		}
+		if v, ok := cmd["autoExtendEnabled"].(bool); ok {
+			wasOff := !e.autoExtendEnabled
+			e.autoExtendEnabled = v
+			if wasOff && v && e.isLive && e.upNextCountLocked() == 0 && (len(e.queue) > 0 || len(e.recentPlayedIDs) > 0) {
+				e.appendAutoExtendLocked(now)
+			}
 		}
 		if v, ok := cmd["chatEnabled"].(bool); ok {
 			e.chatEnabled = v
@@ -696,16 +974,18 @@ func (e *Engine) snapshotStateLocked(now time.Time) PlaylistState {
 			ID:       fmt.Sprintf("%d:%s", i, ent.effectiveID),
 			Position: i,
 			Track: TrackItem{
-				ID:          ent.effectiveID,
-				Title:       ent.rec.Title,
-				Artist:      ent.displayArtist,
-				Album:       ent.displayAlbum,
-				Duration:    ent.rec.Duration,
-				Year:        ent.rec.Year,
-				Format:      ent.formatBadge,
-				ArtworkHash: ent.rec.ArtworkHash,
-				InPlaylist:  inPlaylistSet[ent.effectiveID],
-				InUpNext:    upNextSet[ent.effectiveID],
+				ID:               ent.effectiveID,
+				Title:            ent.rec.Title,
+				Artist:           ent.displayArtist,
+				Album:            ent.displayAlbum,
+				Duration:         ent.rec.Duration,
+				Year:             ent.rec.Year,
+				Format:           ent.formatBadge,
+				ArtworkHash:      ent.rec.ArtworkHash,
+				InPlaylist:       inPlaylistSet[ent.effectiveID],
+				InUpNext:         upNextSet[ent.effectiveID],
+				OnlinePopularity: ent.onlinePopularity,
+				UserRating:       ent.userRating,
 			},
 			IsCurrent:          isCur,
 			IsPlayed:           isPlayed,
@@ -715,6 +995,7 @@ func (e *Engine) snapshotStateLocked(now time.Time) PlaylistState {
 			PlannedPlayAt:      planned,
 			HasVoiceIntro:      hasIntro,
 			VoiceIntroDuration: introDur,
+			IsAutoExtended:     qi.IsAutoExtended,
 		})
 	}
 
@@ -750,6 +1031,7 @@ func (e *Engine) snapshotStateLocked(now time.Time) PlaylistState {
 		LibraryTotalCount:    len(e.entries),
 		UpNextCount:          upNextCount,
 		AllowReRequestPlayed: e.allowReRequestPlayed,
+		AutoExtendEnabled:    e.autoExtendEnabled,
 		ChatEnabled:          e.chatEnabled,
 		StreamingEnabled:     e.streamingEnabled,
 		MaxIntroSeconds:      e.maxIntroSeconds,
@@ -976,13 +1258,31 @@ func (e *Engine) handleAdd(w http.ResponseWriter, r *http.Request) {
 	if guestName == "" {
 		guestName = "Guest"
 	}
-	pos := len(e.queue)
-	e.queue = append(e.queue, persistedQueueItem{
+	newItem := persistedQueueItem{
 		TrackID:        ent.effectiveID,
 		AddedBy:        guestName,
 		AddedByGuestID: guestID,
 		AddedAt:        now,
-	})
+	}
+	// Insert human requests ahead of any trailing unplayed auto-extended filler items
+	insertAt := len(e.queue)
+	if e.currentIndex >= 0 {
+		for i := len(e.queue) - 1; i > e.currentIndex; i-- {
+			if e.queue[i].IsAutoExtended {
+				insertAt = i
+			} else {
+				break
+			}
+		}
+	}
+	if insertAt == len(e.queue) {
+		e.queue = append(e.queue, newItem)
+	} else {
+		e.queue = append(e.queue, persistedQueueItem{})
+		copy(e.queue[insertAt+1:], e.queue[insertAt:])
+		e.queue[insertAt] = newItem
+	}
+	pos := insertAt
 	if !e.isLive {
 		e.isLive = true
 	}
@@ -1001,16 +1301,18 @@ func (e *Engine) handleAdd(w http.ResponseWriter, r *http.Request) {
 		"message":       fmt.Sprintf("Added \"%s\" to Party queue (#%d)", ent.rec.Title, pos+1),
 		"position":      pos,
 		"track": TrackItem{
-			ID:          ent.effectiveID,
-			Title:       ent.rec.Title,
-			Artist:      ent.displayArtist,
-			Album:       ent.displayAlbum,
-			Duration:    ent.rec.Duration,
-			Year:        ent.rec.Year,
-			Format:      ent.formatBadge,
-			ArtworkHash: ent.rec.ArtworkHash,
-			InPlaylist:  true,
-			InUpNext:    true,
+			ID:               ent.effectiveID,
+			Title:            ent.rec.Title,
+			Artist:           ent.displayArtist,
+			Album:            ent.displayAlbum,
+			Duration:         ent.rec.Duration,
+			Year:             ent.rec.Year,
+			Format:           ent.formatBadge,
+			ArtworkHash:      ent.rec.ArtworkHash,
+			InPlaylist:       true,
+			InUpNext:         true,
+			OnlinePopularity: ent.onlinePopularity,
+			UserRating:       ent.userRating,
 		},
 		"state": st,
 	})
@@ -1481,16 +1783,23 @@ func (e *Engine) handleRendererEnded(w http.ResponseWriter, r *http.Request) {
 	defer e.mu.Unlock()
 	now := time.Now().UTC()
 	if e.currentIndex >= 0 && e.currentIndex < len(e.queue) && e.queue[e.currentIndex].TrackID == req.TrackID {
+		e.recordPlayedLocked(e.queue[e.currentIndex].TrackID)
 		// Consume voice intro file once track finishes
 		if e.queue[e.currentIndex].IntroPath != "" {
 			_ = os.Remove(e.queue[e.currentIndex].IntroPath)
 			e.queue[e.currentIndex].IntroPath = ""
+		}
+		if e.currentIndex+1 >= len(e.queue) && e.autoExtendEnabled {
+			e.appendAutoExtendLocked(now)
 		}
 		if e.currentIndex+1 < len(e.queue) {
 			e.currentIndex++
 			e.currentTime = 0
 			e.isPlaying = true
 			e.isPlayingVoiceIntro = false
+			if e.autoExtendEnabled && e.upNextCountLocked() == 0 {
+				e.appendAutoExtendLocked(now)
+			}
 		} else {
 			e.isPlaying = false
 			e.isPlayingVoiceIntro = false
@@ -1504,72 +1813,6 @@ func (e *Engine) handleRendererEnded(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Multi-Field Search (Matches SearchQueryParser + PartyTrackCatalog) ---
-
-type searchClause struct {
-	field    string
-	text     string
-	exclude  bool
-	required bool
-}
-
-func parseSearchClauses(raw string) []searchClause {
-	fields := strings.Fields(raw)
-	var out []searchClause
-	for _, tok := range fields {
-		c := searchClause{}
-		if strings.HasPrefix(tok, "-") {
-			c.exclude = true
-			tok = tok[1:]
-		} else if strings.HasPrefix(tok, "+") {
-			c.required = true
-			tok = tok[1:]
-		}
-		if colon := strings.IndexByte(tok, ':'); colon > 0 {
-			prefix := strings.ToLower(tok[:colon])
-			val := strings.ToLower(strings.TrimSpace(tok[colon+1:]))
-			switch prefix {
-			case "artist", "track", "title", "album", "genre", "year", "format":
-				if prefix == "title" {
-					prefix = "track"
-				}
-				c.field = prefix
-				c.text = val
-			default:
-				c.text = strings.ToLower(tok)
-			}
-		} else {
-			c.text = strings.ToLower(tok)
-		}
-		if c.text != "" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func entryMatchesField(ent indexedEntry, field, needle string) bool {
-	switch field {
-	case "track":
-		return strings.Contains(ent.titleLower, needle)
-	case "artist":
-		return strings.Contains(ent.artistLower, needle) || strings.Contains(ent.albumArtistLower, needle)
-	case "album":
-		return strings.Contains(ent.albumLower, needle)
-	case "genre":
-		return strings.Contains(ent.genreLower, needle)
-	case "year":
-		return ent.yearString != "" && strings.Contains(ent.yearString, needle)
-	case "format":
-		return strings.Contains(strings.ToLower(ent.formatBadge), needle)
-	default:
-		return strings.Contains(ent.titleLower, needle) ||
-			strings.Contains(ent.artistLower, needle) ||
-			strings.Contains(ent.albumArtistLower, needle) ||
-			strings.Contains(ent.albumLower, needle) ||
-			strings.Contains(ent.genreLower, needle) ||
-			(ent.yearString != "" && strings.Contains(ent.yearString, needle))
-	}
-}
 
 func (e *Engine) searchTracksLocked(
 	query, scope, sortMode string,
@@ -1601,16 +1844,18 @@ func (e *Engine) searchTracksLocked(
 		for _, idx := range ordered[start:end] {
 			ent := e.entries[idx]
 			page = append(page, TrackItem{
-				ID:          ent.effectiveID,
-				Title:       ent.rec.Title,
-				Artist:      ent.displayArtist,
-				Album:       ent.displayAlbum,
-				Duration:    ent.rec.Duration,
-				Year:        ent.rec.Year,
-				Format:      ent.formatBadge,
-				ArtworkHash: ent.rec.ArtworkHash,
-				InPlaylist:  inPl[ent.effectiveID],
-				InUpNext:    upNext[ent.effectiveID],
+				ID:               ent.effectiveID,
+				Title:            ent.rec.Title,
+				Artist:           ent.displayArtist,
+				Album:            ent.displayAlbum,
+				Duration:         ent.rec.Duration,
+				Year:             ent.rec.Year,
+				Format:           ent.formatBadge,
+				ArtworkHash:      ent.rec.ArtworkHash,
+				InPlaylist:       inPl[ent.effectiveID],
+				InUpNext:         upNext[ent.effectiveID],
+				OnlinePopularity: ent.onlinePopularity,
+				UserRating:       ent.userRating,
 			})
 		}
 		return SearchResponse{
@@ -1638,83 +1883,26 @@ func (e *Engine) searchTracksLocked(
 	allNoField := true
 	for _, c := range clauses {
 		if !c.exclude {
-			posWords = append(posWords, c.text)
+			w := c.textNorm
+			if w == "" {
+				w = c.textFold
+			}
+			if w != "" {
+				posWords = append(posWords, w)
+			}
 			if c.field != "" {
 				allNoField = false
 			}
 		}
 	}
-	fullPos := strings.Join(posWords, " ")
+	fullNorm := strings.Join(posWords, " ")
+	fullFold := foldSearchText(fullNorm)
+	fullCompact := compactAlnum(fullFold)
 
 	for idx, ent := range e.entries {
-		excluded := false
-		for _, c := range clauses {
-			if c.exclude && entryMatchesField(ent, c.field, c.text) {
-				excluded = true
-				break
-			}
+		if sc, ok := scoreEntryForClauses(ent, clauses, scopeField, allNoField, fullFold, fullNorm, fullCompact); ok {
+			matches = append(matches, scored{idx: idx, score: sc})
 		}
-		if excluded {
-			continue
-		}
-		if len(posWords) == 0 {
-			matches = append(matches, scored{idx: idx, score: 100})
-			continue
-		}
-
-		matched := true
-		titleHits, artistHits, albumHits, bonus := 0, 0, 0, 0
-		for _, c := range clauses {
-			if c.exclude {
-				continue
-			}
-			tf := c.field
-			if tf == "" {
-				tf = scopeField
-			}
-			if !entryMatchesField(ent, tf, c.text) {
-				matched = false
-				break
-			}
-			if c.field != "" {
-				bonus += 40
-			}
-			if c.required {
-				bonus += 25
-			}
-			if strings.Contains(ent.titleLower, c.text) {
-				titleHits++
-			}
-			if strings.Contains(ent.artistLower, c.text) || strings.Contains(ent.albumArtistLower, c.text) {
-				artistHits++
-			}
-			if strings.Contains(ent.albumLower, c.text) {
-				albumHits++
-			}
-		}
-		if !matched {
-			continue
-		}
-
-		sc := 220 + bonus + titleHits*35 + artistHits*20 + albumHits*10
-		if titleHits > 0 && artistHits > 0 {
-			sc += 140
-		}
-		if allNoField && fullPos != "" {
-			switch {
-			case ent.titleLower == fullPos:
-				sc = 1000 + bonus
-			case strings.HasPrefix(ent.titleLower, fullPos):
-				sc = 860 + bonus
-			case strings.Contains(ent.titleLower, fullPos):
-				sc = 720 + bonus
-			case ent.artistLower == fullPos:
-				sc = 540 + bonus
-			case strings.HasPrefix(ent.artistLower, fullPos):
-				sc = 480 + bonus
-			}
-		}
-		matches = append(matches, scored{idx: idx, score: sc})
 	}
 
 	sort.Slice(matches, func(i, j int) bool {
@@ -1722,6 +1910,15 @@ func (e *Engine) searchTracksLocked(
 			return matches[i].score > matches[j].score
 		}
 		a, b := e.entries[matches[i].idx], e.entries[matches[j].idx]
+		if a.onlinePopularity != b.onlinePopularity {
+			return a.onlinePopularity > b.onlinePopularity
+		}
+		if a.userRating != b.userRating {
+			return a.userRating > b.userRating
+		}
+		if a.userPlayCount != b.userPlayCount {
+			return a.userPlayCount > b.userPlayCount
+		}
 		if a.titleLower != b.titleLower {
 			return a.titleLower < b.titleLower
 		}
@@ -1735,16 +1932,18 @@ func (e *Engine) searchTracksLocked(
 	for _, m := range matches[start:end] {
 		ent := e.entries[m.idx]
 		page = append(page, TrackItem{
-			ID:          ent.effectiveID,
-			Title:       ent.rec.Title,
-			Artist:      ent.displayArtist,
-			Album:       ent.displayAlbum,
-			Duration:    ent.rec.Duration,
-			Year:        ent.rec.Year,
-			Format:      ent.formatBadge,
-			ArtworkHash: ent.rec.ArtworkHash,
-			InPlaylist:  inPl[ent.effectiveID],
-			InUpNext:    upNext[ent.effectiveID],
+			ID:               ent.effectiveID,
+			Title:            ent.rec.Title,
+			Artist:           ent.displayArtist,
+			Album:            ent.displayAlbum,
+			Duration:         ent.rec.Duration,
+			Year:             ent.rec.Year,
+			Format:           ent.formatBadge,
+			ArtworkHash:      ent.rec.ArtworkHash,
+			InPlaylist:       inPl[ent.effectiveID],
+			InUpNext:         upNext[ent.effectiveID],
+			OnlinePopularity: ent.onlinePopularity,
+			UserRating:       ent.userRating,
 		})
 	}
 	return SearchResponse{

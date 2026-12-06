@@ -523,6 +523,15 @@
     margin: 0;
     white-space: pre-line;
   }
+  .editorial-link {
+    color: var(--cyan);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1px;
+  }
+  .editorial-link:hover {
+    color: var(--mint);
+  }
   .lb-loading {
     font-size: 12.5px;
     color: var(--text-3);
@@ -1041,6 +1050,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+  .q-guest.auto-ext {
+    color: var(--mint);
+    background: rgba(20, 241, 149, 0.10);
+    border-color: rgba(20, 241, 149, 0.32);
   }
 
   .empty-box {
@@ -1766,6 +1780,8 @@
     guestName: (localStorage.getItem('echo_party_guest_name') || '').trim(),
     inFlightAdd: new Set(),
     debounceTimer: null,
+    tracksSeq: 0,
+    tracksAbort: null,
     toastTimer: null
   };
 
@@ -2073,10 +2089,10 @@
         info.appendChild(sub);
         row.appendChild(info);
 
-        if (entry.addedBy) {
+        if (entry.addedBy || entry.isAutoExtended) {
           const badge = document.createElement('span');
-          badge.className = 'q-guest';
-          badge.textContent = entry.addedBy;
+          badge.className = 'q-guest' + (entry.isAutoExtended ? ' auto-ext' : '');
+          badge.textContent = entry.isAutoExtended ? 'Auto-Extend' : entry.addedBy;
           row.appendChild(badge);
         }
 
@@ -2372,6 +2388,13 @@
 
   async function fetchTracks(append) {
     if (!append) state.offset = 0;
+    if (state.tracksAbort) {
+      try { state.tracksAbort.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    state.tracksAbort = controller;
+    const seq = ++state.tracksSeq;
+
     const params = new URLSearchParams({
       q: state.query,
       scope: state.scope,
@@ -2382,9 +2405,13 @@
     });
 
     try {
-      const res = await fetch('/api/party/tracks?' + params.toString(), { cache: 'no-store' });
+      const res = await fetch('/api/party/tracks?' + params.toString(), {
+        cache: 'no-store',
+        signal: controller.signal
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
+      if (seq !== state.tracksSeq) return;
       state.totalMatches = data.totalMatches || 0;
       state.hasMore = Boolean(data.hasMore);
       if (append) {
@@ -2403,6 +2430,8 @@
 
       renderTrackRows(append);
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (seq !== state.tracksSeq) return;
       els.resultsSummary.textContent = 'Could not reach My Echo server';
       showToast('Connection lost — check Wi-Fi', true);
     }
@@ -3028,6 +3057,105 @@
     container.appendChild(span);
   }
 
+  function decodeBasicEntities(s) {
+    return String(s || '')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(?:39|x27);/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&');
+  }
+
+  function safeExternalURL(raw) {
+    const cleaned = decodeBasicEntities(String(raw || '').trim());
+    if (!cleaned) return '';
+    try {
+      const u = new URL(cleaned);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch (_) {}
+    return '';
+  }
+
+  function appendLinkifiedText(container, text) {
+    const src = String(text || '').replace(/<br\s*\/?>/gi, '\n');
+    if (!src) return;
+    const urlRe = /https?:\/\/[^\s<>"']+/gi;
+    let lastIdx = 0;
+    let m;
+    while ((m = urlRe.exec(src)) !== null) {
+      if (m.index > lastIdx) container.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+      let rawUrl = m[0];
+      let suffix = '';
+      while (rawUrl.length > 0) {
+        const ch = rawUrl[rawUrl.length - 1];
+        if (/[.,;:!?'"\]]/.test(ch)) {
+          suffix = ch + suffix;
+          rawUrl = rawUrl.slice(0, -1);
+        } else if (ch === ')') {
+          const opens = (rawUrl.match(/\(/g) || []).length;
+          const closes = (rawUrl.match(/\)/g) || []).length;
+          if (closes > opens) {
+            suffix = ch + suffix;
+            rawUrl = rawUrl.slice(0, -1);
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      const safeUrl = safeExternalURL(rawUrl);
+      if (safeUrl) {
+        const a = document.createElement('a');
+        a.href = safeUrl;
+        a.className = 'editorial-link';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = rawUrl;
+        container.appendChild(a);
+        if (suffix) container.appendChild(document.createTextNode(suffix));
+      } else {
+        container.appendChild(document.createTextNode(m[0]));
+      }
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < src.length) container.appendChild(document.createTextNode(src.slice(lastIdx)));
+  }
+
+  function setEditorialSummary(container, raw, fallbackText) {
+    container.textContent = '';
+    const src = String(raw || '');
+    if (!src) {
+      container.textContent = fallbackText || '';
+      return;
+    }
+    const anchorRe = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a>/gi;
+    let lastIdx = 0;
+    let m;
+    while ((m = anchorRe.exec(src)) !== null) {
+      appendLinkifiedText(container, src.slice(lastIdx, m.index));
+      const attrs = m[1] || '';
+      const innerRaw = m[2] || '';
+      const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+      const hrefVal = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
+      const safeUrl = safeExternalURL(hrefVal);
+      const labelText = decodeBasicEntities(innerRaw.replace(/<[^>]*>/g, '')).trim();
+      if (safeUrl) {
+        const a = document.createElement('a');
+        a.href = safeUrl;
+        a.className = 'editorial-link';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = labelText || safeUrl;
+        container.appendChild(a);
+      } else {
+        container.appendChild(document.createTextNode(labelText || innerRaw));
+      }
+      lastIdx = m.index + m[0].length;
+    }
+    appendLinkifiedText(container, src.slice(lastIdx));
+  }
+
   function renderLightboxDetails(info) {
     els.lbLoadingState.style.display = 'none';
     els.lbTrackTitle.textContent = info.title || 'Track';
@@ -3068,7 +3196,7 @@
       els.lbGenrePills.appendChild(el);
     }
 
-    els.lbAlbumSummary.textContent = info.albumSummary || 'No album editorial notes cached yet.';
+    setEditorialSummary(els.lbAlbumSummary, info.albumSummary, 'No album editorial notes cached yet.');
 
     // Artist Info
     if (info.artistImageURL) {
@@ -3094,7 +3222,7 @@
     if (info.artistAlbumCount) {
       addFactItem(els.lbArtistFacts, 'Discography', info.artistAlbumCount + ' releases');
     }
-    els.lbArtistSummary.textContent = info.artistSummary || 'Tap "More by Artist" below to browse their tracks in this library.';
+    setEditorialSummary(els.lbArtistSummary, info.artistSummary, 'Tap "More by Artist" below to browse their tracks in this library.');
   }
 
   async function openNowPlayingLightbox(entry) {
