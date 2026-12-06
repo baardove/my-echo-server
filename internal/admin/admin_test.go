@@ -135,3 +135,21 @@ func TestWebUICrossfadeRespectsWebPlaybackToggle(t *testing.T) {
 		}
 	}
 }
+
+func TestWebUICrossfadeDurationRespectedAcrossTransitions(t *testing.T) {
+	html := string(webUIHTML)
+	for _, want := range []string{
+		`playAtIndex(playIndex + 1, { crossfade: xfEnabled })`,
+		`playAtIndex(playIndex - 1, { crossfade: xfEnabled })`,
+		`onclick="playAtIndex(${i}, { crossfade: xfEnabled })"`,
+		`onclick="playAtIndex(${idx}, { crossfade: xfEnabled })"`,
+		`playAtIndex(startIndex, { crossfade: xfEnabled && wasPlaying })`,
+		`!normalCrossfading && !djTransitionLock && !activeDeck._rampTimer`,
+		`curve === "equal-power-in"`,
+		`const effFadeSec = Math.min(xfDurationSec, Math.max(1, dur * 0.4));`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected webui.html to contain %q", want)
+		}
+	}
+}
