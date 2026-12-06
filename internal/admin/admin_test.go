@@ -60,3 +60,78 @@ func TestExplicitLogoutStaysLoggedOutOnLAN(t *testing.T) {
 		t.Fatalf("expected authenticated session cookie to enter WebUI")
 	}
 }
+
+func TestWebUIEditorialSummaryUsesSafeLinkRenderer(t *testing.T) {
+	html := string(webUIHTML)
+	if !strings.Contains(html, "function renderEditorialHTML(raw)") {
+		t.Fatalf("expected webui.html to define renderEditorialHTML")
+	}
+	for _, want := range []string{
+		"renderEditorialHTML(ed.summary)",
+		"renderEditorialHTML(data.editorial.albumSummary)",
+		"renderEditorialHTML(albEd.albumSummary)",
+		"renderEditorialHTML(artEd.summary)",
+		"renderEditorialHTML(summary)",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected webui.html to render editorial summary via %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"${esc(ed.summary)}",
+		"${esc(data.editorial.albumSummary)}",
+		"${esc(albEd.albumSummary)}",
+		"${esc(artEd.summary)}",
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("webui.html should not raw-escape editorial summary with %q", forbidden)
+		}
+	}
+}
+
+func TestWebUIPartySearchAndAutoExtendWiring(t *testing.T) {
+	html := string(webUIHTML)
+	for _, want := range []string{
+		"/api/party/tracks?q=",
+		"AbortController",
+		"partySearchSeq",
+		"partySearchPanel",
+		"partyQueueList",
+		"optAutoExtend",
+		"autoExtendNow",
+		"autoExtendEnabled",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected webui.html to contain %q", want)
+		}
+	}
+	if strings.Contains(html, "/api/v2/web/tracks?q=${encodeURIComponent(q)}&limit=8") {
+		t.Fatalf("party quick search should not call slow /api/v2/web/tracks endpoint")
+	}
+}
+
+func TestWebUICrossfadeRespectsWebPlaybackToggle(t *testing.T) {
+	html := string(webUIHTML)
+	for _, want := range []string{
+		`function getConfiguredCrossfadeSeconds(mode = playbackMode)`,
+		`if (!xfEnabled) return 0;`,
+		`transitionDeckToTrack(tr, !!opts.crossfade && xfEnabled, "normal");`,
+		`if (!xfEnabled || normalCrossfading || playbackMode !== "normal" || !playQueue.length) return;`,
+		`playAtIndex(insertIdx, { crossfade: xfEnabled && isAudioPlaying });`,
+		`playAtIndex(i, { crossfade: xfEnabled });`,
+		`playAtIndex(nextIdx, { crossfade: xfEnabled });`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected webui.html to contain %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`playAtIndex(insertIdx, { crossfade: isAudioPlaying });`,
+		`playAtIndex(i, { crossfade: true });`,
+		`playAtIndex(nextIdx, { crossfade: true });`,
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("webui.html should not unconditionally crossfade via %q", forbidden)
+		}
+	}
+}

@@ -1032,6 +1032,57 @@
   .chat-msg { background: var(--surface-2); padding: 6px 9px; border-radius: 4px; font-size: 12.5px; }
   .chat-msg .who { font-weight: 800; font-size: 11px; color: var(--magenta); margin-right: 6px; }
   .chat-msg.host .who { color: var(--mint); }
+  .party-search-wrap {
+    position: relative; display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  }
+  .party-search-wrap .party-search-ico {
+    position: absolute; left: 11px; color: var(--text-3); pointer-events: none;
+    display: inline-flex; align-items: center;
+  }
+  .party-search-wrap .search-input {
+    padding-left: 34px; padding-right: 34px;
+  }
+  .party-search-clear {
+    position: absolute; right: 7px; border: none; background: transparent;
+    color: var(--text-3); cursor: pointer; width: 24px; height: 24px; border-radius: 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .party-search-clear:hover { background: rgba(255,255,255,0.08); color: var(--text); }
+  .party-search-panel {
+    background: rgba(255, 46, 151, 0.045);
+    border: 1px solid rgba(255, 46, 151, 0.34);
+    border-left: 3px solid var(--magenta);
+    border-radius: 7px;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+  }
+  [data-theme="daylight-studio"] .party-search-panel {
+    background: rgba(217, 38, 126, 0.05);
+    border-color: rgba(217, 38, 126, 0.28);
+  }
+  .party-search-panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .party-search-results {
+    max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+  }
+  .track-row.party-search-row {
+    background: var(--surface-2);
+    border-color: rgba(255, 46, 151, 0.22);
+  }
+  .track-row.party-search-row:hover {
+    border-color: var(--magenta);
+  }
+  .party-queue-divider {
+    border-top: 1px solid var(--border-strong);
+    padding-top: 12px;
+    margin-top: 4px;
+  }
+  .party-queue-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+  }
 
   /* Server Stats Grid */
   .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; margin-bottom: 12px; }
@@ -1405,6 +1456,16 @@
   }
   .album-link:hover {
     color: var(--mint); border-bottom-color: var(--mint);
+  }
+  .editorial-link {
+    color: var(--cyan);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1px;
+    transition: color 0.12s;
+  }
+  .editorial-link:hover {
+    color: var(--mint);
   }
 
   /* Artist Page */
@@ -1987,15 +2048,43 @@
 
       <div class="party-grid">
         <div class="card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-            <div class="card-title" style="margin:0;">LIVE PARTYMODE QUEUE</div>
-            <span class="mono" id="partyQueueStats">0 tracks</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div class="card-title" style="margin:0;">ADD SONGS TO PARTY</div>
+            <span class="mono" style="font-size:11px;color:var(--text-3);">Ranked by relevance &amp; popularity</span>
           </div>
-          <div style="display:flex;gap:8px;margin-bottom:12px;">
-            <input id="partyQuickSearch" class="search-input" placeholder="Quick search to add a song to Party queue..." oninput="onPartyQuickSearch()" />
+          <div class="party-search-wrap">
+            <span class="party-search-ico"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+            <input id="partyQuickSearch" class="search-input" placeholder="Search artist, song, or album to add to Party queue..." oninput="onPartyQuickSearch()" onkeydown="onPartyQuickSearchKey(event)" />
+            <button type="button" id="partyQuickClearBtn" class="party-search-clear hidden" onclick="clearPartyQuickSearch(true)" title="Clear search">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
           </div>
-          <div id="partyQuickResults" class="track-list" style="margin-bottom:12px;"></div>
-          <div id="partyQueueList" class="track-list"></div>
+
+          <div id="partySearchPanel" class="party-search-panel hidden">
+            <div class="party-search-panel-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+                <span class="badge mag">SEARCH RESULTS</span>
+                <span class="mono" id="partySearchMeta" style="font-size:11px;"></span>
+              </div>
+              <button type="button" class="btn btn-dim btn-sm" onclick="clearPartyQuickSearch(false)">Clear</button>
+            </div>
+            <div id="partyQuickResults" class="party-search-results"></div>
+          </div>
+
+          <div class="party-queue-divider">
+            <div class="party-queue-section-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="dot" id="partyQueueLiveDot"></span>
+                <div class="card-title" style="margin:0;color:var(--mint);">LIVE PARTYMODE QUEUE</div>
+                <span class="badge mint hidden" id="partyAutoExtendBadge">AUTO-EXTEND ON</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="mono" id="partyQueueStats">0 tracks</span>
+                <button type="button" class="btn btn-dim btn-sm" onclick="partyCmd('autoExtendNow')" title="Pick and queue a matching track now">+ Suggest Next</button>
+              </div>
+            </div>
+            <div id="partyQueueList" class="track-list"></div>
+          </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:16px;">
@@ -2016,6 +2105,7 @@
           <div class="card">
             <div class="card-title">PARTY HOST SETTINGS</div>
             <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+              <label title="Automatically add a matching track based on played songs when the queue runs out"><input type="checkbox" id="optAutoExtend" checked onchange="savePartySettings()" /> Auto-extend queue with similar tracks when empty</label>
               <label><input type="checkbox" id="optReReq" onchange="savePartySettings()" /> Allow re-requesting played tracks</label>
               <label><input type="checkbox" id="optChat" onchange="savePartySettings()" /> Enable Party Chat</label>
               <label><input type="checkbox" id="optStream" onchange="savePartySettings()" /> Enable Guest Listen-Along Stream</label>
@@ -3113,6 +3203,8 @@ let lastLibGroupKey = null;
 let lastLibGroupGrid = null;
 let searchTimer = null;
 let partySearchTimer = null;
+let partySearchSeq = 0;
+let partySearchAbort = null;
 let partyLive = false;
 let partyStateCache = null;
 
@@ -3322,6 +3414,88 @@ function fmtDur(sec) {
 }
 function esc(s) {
   return String(s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function decodeBasicEntities(s) {
+  return String(s || "")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(?:39|x27);/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+function safeExternalURL(raw) {
+  const cleaned = decodeBasicEntities(String(raw || "").trim());
+  if (!cleaned) return "";
+  try {
+    const u = new URL(cleaned);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch (_) {}
+  return "";
+}
+function linkifyPlainText(text) {
+  const src = String(text || "").replace(/<br\s*\/?>/gi, "\n");
+  if (!src) return "";
+  const urlRe = /https?:\/\/[^\s<>"']+/gi;
+  let out = "";
+  let lastIdx = 0;
+  let m;
+  while ((m = urlRe.exec(src)) !== null) {
+    out += esc(src.slice(lastIdx, m.index));
+    let rawUrl = m[0];
+    let suffix = "";
+    while (rawUrl.length > 0) {
+      const ch = rawUrl[rawUrl.length - 1];
+      if (/[.,;:!?'"\]]/.test(ch)) {
+        suffix = ch + suffix;
+        rawUrl = rawUrl.slice(0, -1);
+      } else if (ch === ")") {
+        const opens = (rawUrl.match(/\(/g) || []).length;
+        const closes = (rawUrl.match(/\)/g) || []).length;
+        if (closes > opens) {
+          suffix = ch + suffix;
+          rawUrl = rawUrl.slice(0, -1);
+        } else {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+    const safeUrl = safeExternalURL(rawUrl);
+    if (safeUrl) {
+      out += `<a href="${esc(safeUrl)}" class="editorial-link" target="_blank" rel="noopener noreferrer">${esc(rawUrl)}</a>${esc(suffix)}`;
+    } else {
+      out += esc(m[0]);
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  out += esc(src.slice(lastIdx));
+  return out;
+}
+function renderEditorialHTML(raw) {
+  const src = String(raw || "");
+  if (!src) return "";
+  const anchorRe = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a>/gi;
+  let out = "";
+  let lastIdx = 0;
+  let m;
+  while ((m = anchorRe.exec(src)) !== null) {
+    out += linkifyPlainText(src.slice(lastIdx, m.index));
+    const attrs = m[1] || "";
+    const innerRaw = m[2] || "";
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    const hrefVal = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? "") : "";
+    const safeUrl = safeExternalURL(hrefVal);
+    const labelText = decodeBasicEntities(innerRaw.replace(/<[^>]*>/g, "")).trim();
+    if (safeUrl) {
+      out += `<a href="${esc(safeUrl)}" class="editorial-link" target="_blank" rel="noopener noreferrer">${esc(labelText || safeUrl)}</a>`;
+    } else {
+      out += esc(labelText || innerRaw);
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  out += linkifyPlainText(src.slice(lastIdx));
+  return out;
 }
 let toastTimer;
 function showToast(msg) {
@@ -5160,7 +5334,7 @@ async function openAlbumModal(alb, opts = {}) {
           <button class="btn btn-dim" id="mQueueAlb">+ Queue</button>
           <button class="btn btn-amber" id="mDJAlb">${ico("mic")} DJ Spotlight</button>
         </div>
-        ${data.editorial?.albumSummary ? `<p style="font-size:12.5px;color:var(--text-2);line-height:1.5;margin-top:12px;">${esc(data.editorial.albumSummary)}</p>` : ""}
+        ${data.editorial?.albumSummary ? `<p style="font-size:12.5px;color:var(--text-2);line-height:1.5;margin-top:12px;white-space:pre-line;word-break:break-word;">${renderEditorialHTML(data.editorial.albumSummary)}</p>` : ""}
       </div>
     </div>
     <div class="mac-track-table" id="mTrackList"></div>
@@ -5326,7 +5500,7 @@ function renderArtistPage(data) {
       ${ed?.summary ? `
         <div class="artist-bio-box">
           <div class="card-title" style="margin-bottom:5px;color:var(--mint);">ABOUT ${esc(data.name).toUpperCase()}</div>
-          <div>${esc(ed.summary)}</div>
+          <div style="white-space:pre-line;word-break:break-word;">${renderEditorialHTML(ed.summary)}</div>
         </div>
       ` : ""}
     </div>
@@ -5982,8 +6156,8 @@ async function openTrackPropertiesModal(trackOrId, opts = {}) {
       ${albEd?.albumSummary || artEd?.summary ? `
         <div class="meta-section" style="margin-bottom:0;">
           <div class="meta-section-title">EDITORIAL NOTES</div>
-          ${albEd?.albumSummary ? `<p style="margin:0 0 8px;font-size:12.5px;color:var(--text-2);line-height:1.5;"><strong style="color:var(--text);">Album:</strong> ${esc(albEd.albumSummary)}</p>` : ""}
-          ${artEd?.summary ? `<p style="margin:0;font-size:12.5px;color:var(--text-2);line-height:1.5;"><strong style="color:var(--text);">Artist:</strong> ${esc(artEd.summary)}</p>` : ""}
+          ${albEd?.albumSummary ? `<p style="margin:0 0 8px;font-size:12.5px;color:var(--text-2);line-height:1.5;white-space:pre-line;word-break:break-word;"><strong style="color:var(--text);">Album:</strong> ${renderEditorialHTML(albEd.albumSummary)}</p>` : ""}
+          ${artEd?.summary ? `<p style="margin:0;font-size:12.5px;color:var(--text-2);line-height:1.5;white-space:pre-line;word-break:break-word;"><strong style="color:var(--text);">Artist:</strong> ${renderEditorialHTML(artEd.summary)}</p>` : ""}
         </div>
       ` : ""}
     `;
@@ -6921,7 +7095,12 @@ function openPlaylistModal(pl, opts = {}) {
           ${pl.spotifyPlaylistID ? `<span class="badge mint">SPOTIFY</span>` : ""}
           ${isFocused ? `<span class="badge" style="color:var(--cyan);border-color:rgba(0,229,255,0.55);background:rgba(0,229,255,0.14);">FOCUSED (+PL)</span>` : ""}
         </div>
-        <h2 style="margin:0 0 4px;">${esc(pl.name)}</h2>
+        <div style="display:flex;align-items:center;gap:6px;margin:0 0 4px;" id="mPlTitleRow">
+          <h2 style="margin:0;" id="mPlTitleText">${esc(pl.name)}</h2>
+          <button type="button" class="icon-btn" id="mRenamePl" title="Rename playlist" aria-label="Rename playlist" style="width:26px;height:26px;flex:none;">
+            <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
+          </button>
+        </div>
         ${pl.description ? `<div class="mono" style="font-size:12px;margin-bottom:3px;">${esc(pl.description)}</div>` : ""}
         <div class="mono" style="font-size:11.5px;color:var(--text-3);">
           ${tracks.length} track${tracks.length === 1 ? "" : "s"}${missingCount > 0 ? ` · <span style="color:var(--amber);">${missingCount} missing (muted &amp; skipped)</span>` : ""}${items.length > 1 ? ` · Drag any row to reorder` : ""}
@@ -6932,7 +7111,6 @@ function openPlaylistModal(pl, opts = {}) {
         <button class="btn btn-amber btn-sm" id="mDJPl" ${tracks.length === 0 ? "disabled" : ""}>${ico("mic")} DJ Radio</button>
         <button class="btn ${isFocused ? "btn-cyan" : "btn-dim"} btn-sm" id="mFocusPl">${isFocused ? "✓ Focused (+PL)" : "Focus (+PL)"}</button>
         ${pl.spotifyPlaylistID ? `<button class="btn btn-dim btn-sm" id="mResyncSp" style="color:var(--mint);border-color:rgba(20,241,149,0.4);">Re-Sync Spotify</button>` : ""}
-        <button class="btn btn-dim btn-sm" id="mRenamePl">Rename</button>
         <button class="btn btn-danger btn-sm" id="mDeletePl">Delete</button>
         <button class="btn btn-dim btn-sm" onclick="stopPlaylistLidarrPolling();activePlaylistModalId='';closeModal()">Close</button>
       </div>
@@ -6981,21 +7159,49 @@ function openPlaylistModal(pl, opts = {}) {
     openPlaylistModal(pl, { skipURL: true, preserveScroll: true });
     if (libSubView === "playlists" && currentTab === "library") loadLibrary(false);
   };
-  document.getElementById("mRenamePl").onclick = async () => {
-    const nextName = prompt("Rename playlist:", pl.name);
-    if (!nextName || !nextName.trim() || nextName.trim() === pl.name) return;
-    const res = await fetch("/api/v2/web/playlists/update", {
-      method: "POST",
-      headers: { ...HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: pl.id, action: "rename", name: nextName.trim() })
-    });
-    const data = await res.json();
-    if (res.ok && data.playlist) {
-      upsertPlaylistInCache(data.playlist);
-      openPlaylistModal(data.playlist, { skipURL: true, preserveScroll: true });
-      if (libSubView === "playlists" && currentTab === "library") loadLibrary(false);
-      showToast(`Renamed playlist to "${data.playlist.name}"`);
-    }
+  document.getElementById("mRenamePl").onclick = () => {
+    const row = document.getElementById("mPlTitleRow");
+    if (!row || row.dataset.editing === "1") return;
+    row.dataset.editing = "1";
+    row.innerHTML = `
+      <input type="text" id="mPlRenameInput" class="search-input" value="${esc(pl.name)}" style="font-size:18px;font-weight:800;padding:4px 9px;width:260px;max-width:56vw;" />
+      <button type="button" class="btn btn-cyan btn-sm" id="mPlRenameSave">Save</button>
+      <button type="button" class="btn btn-dim btn-sm" id="mPlRenameCancel">Cancel</button>
+    `;
+    const inp = document.getElementById("mPlRenameInput");
+    const saveBtn = document.getElementById("mPlRenameSave");
+    const cancelBtn = document.getElementById("mPlRenameCancel");
+    const cancel = () => openPlaylistModal(pl, { skipURL: true, preserveScroll: true });
+    const commit = async () => {
+      const nextName = (inp.value || "").trim();
+      if (!nextName || nextName === pl.name) { cancel(); return; }
+      saveBtn.disabled = true;
+      inp.disabled = true;
+      try {
+        const res = await fetch("/api/v2/web/playlists/update", {
+          method: "POST",
+          headers: { ...HEADERS, "Content-Type": "application/json" },
+          body: JSON.stringify({ id: pl.id, action: "rename", name: nextName })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.playlist) throw new Error(data.error || "Rename failed");
+        upsertPlaylistInCache(data.playlist);
+        openPlaylistModal(data.playlist, { skipURL: true, preserveScroll: true });
+        if (libSubView === "playlists" && currentTab === "library") loadLibrary(false);
+        showToast(`Renamed playlist to "${data.playlist.name}"`);
+      } catch (e) {
+        showToast("Rename failed: " + (e?.message || e), true);
+        cancel();
+      }
+    };
+    saveBtn.onclick = commit;
+    cancelBtn.onclick = cancel;
+    inp.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commit(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
+    };
+    inp.focus();
+    inp.select();
   };
   document.getElementById("mDeletePl").onclick = () => deletePlaylistById(pl);
 
@@ -7124,7 +7330,7 @@ function openQueueModal(opts = {}) {
     ql.appendChild(renderTrackTableHeader());
     list.forEach((tr, i) => ql.appendChild(renderTrackRow(tr, () => {
       if (playbackMode === "dj") playDJSlot(i, false, { crossfade: true });
-      else playAtIndex(i, { crossfade: true });
+      else playAtIndex(i, { crossfade: xfEnabled });
     }, {
       index: i + 1,
       showAlbum: true,
@@ -7188,7 +7394,7 @@ async function removeFromActiveQueue(index) {
   } else if (index === playIndex) {
     const nextIdx = Math.min(index, playQueue.length - 1);
     if (wasPlaying) {
-      playAtIndex(nextIdx, { crossfade: true });
+      playAtIndex(nextIdx, { crossfade: xfEnabled });
     } else {
       playIndex = nextIdx;
       stopAllAudio();
@@ -7240,6 +7446,12 @@ function stopAllAudio() {
   djActionGen++;
   clearTimeout(djCrossfadeEndTimer);
   djCrossfadeEndTimer = null;
+  clearTimeout(normalCrossfadeTimer);
+  normalCrossfadeTimer = null;
+  if (normalCrossfading) {
+    normalCrossfading = false;
+    renderCrossfadePill();
+  }
   clearTimeout(djBridgeMusicTimer);
   djBridgeMusicTimer = null;
   djTransitionLock = false;
@@ -7337,6 +7549,21 @@ function setCrossfadeConfig(enabled, secs) {
     localStorage.setItem("echo_xf_enabled", xfEnabled ? "1" : "0");
     localStorage.setItem("echo_xf_sec", String(xfDurationSec));
   } catch (e) {}
+  if (!xfEnabled && playbackMode !== "dj") {
+    clearTimeout(normalCrossfadeTimer);
+    normalCrossfadeTimer = null;
+    clearTimeout(djCrossfadeEndTimer);
+    djCrossfadeEndTimer = null;
+    cancelVolumeRamp(deckA);
+    cancelVolumeRamp(deckB);
+    if (normalCrossfading) {
+      normalCrossfading = false;
+      try { standbyDeck.pause(); standbyDeck.currentTime = 0; } catch (e) {}
+      if (currentTrackObj && activeDeck.src && !activeDeck.paused) {
+        setDeckVolume(activeDeck, isMuted ? 0 : effectiveTrackVol(currentTrackObj, false));
+      }
+    }
+  }
   renderCrossfadePill();
   if (activeFooterPopover === "xf") renderFooterPopoverContent("xf");
 }
@@ -7667,7 +7894,7 @@ document.addEventListener("pointerdown", (ev) => {
 });
 
 function triggerNormalCrossfadeToNext() {
-  if (normalCrossfading || playbackMode !== "normal" || !playQueue.length) return;
+  if (!xfEnabled || normalCrossfading || playbackMode !== "normal" || !playQueue.length) return;
   let nextIdx = -1;
   if (repeatMode === "one") nextIdx = playIndex;
   else if (isShuffled) nextIdx = Math.floor(Math.random() * playQueue.length);
@@ -7677,6 +7904,12 @@ function triggerNormalCrossfadeToNext() {
 
   const nextTr = playQueue[nextIdx];
   const fadeMs = Math.max(1000, xfDurationSec * 1000);
+  clearTimeout(djCrossfadeEndTimer);
+  djCrossfadeEndTimer = null;
+  clearTimeout(normalCrossfadeTimer);
+  normalCrossfadeTimer = null;
+  cancelVolumeRamp(deckA);
+  cancelVolumeRamp(deckB);
   normalCrossfading = true;
   renderCrossfadePill();
 
@@ -7698,8 +7931,14 @@ function triggerNormalCrossfadeToNext() {
     rampAudioVolume(outgoing, 0, fadeMs);
     clearTimeout(normalCrossfadeTimer);
     normalCrossfadeTimer = setTimeout(() => {
-      outgoing.pause();
-      outgoing.removeAttribute("src");
+      normalCrossfadeTimer = null;
+      if (outgoing !== activeDeck) {
+        cancelVolumeRamp(outgoing);
+        try {
+          outgoing.pause();
+          outgoing.removeAttribute("src");
+        } catch (e) {}
+      }
       normalCrossfading = false;
       renderCrossfadePill();
     }, fadeMs + 120);
@@ -7802,7 +8041,7 @@ async function fetchSidebarEditorial(tr) {
     if (summary) {
       const meta = [ed.releaseDate, ed.label].filter(Boolean).join(" · ");
       document.getElementById("sideEdHeader").textContent = meta ? `LINER NOTES · ${meta}` : "LINER NOTES";
-      document.getElementById("sideEdText").textContent = summary;
+      document.getElementById("sideEdText").innerHTML = renderEditorialHTML(summary);
       box.classList.remove("hidden");
     } else {
       box.classList.add("hidden");
@@ -7896,7 +8135,11 @@ function renderSidebarQueue() {
   }).join("");
 }
 
-function getConfiguredCrossfadeSeconds() {
+function getConfiguredCrossfadeSeconds(mode = playbackMode) {
+  if (mode !== "dj") {
+    if (!xfEnabled) return 0;
+    return Math.max(1, Math.min(12, Number(xfDurationSec) || 0));
+  }
   if (djState && typeof djState.crossfadeSeconds === "number" && isFinite(djState.crossfadeSeconds)) {
     return Math.max(0, Math.min(12, djState.crossfadeSeconds));
   }
@@ -7908,15 +8151,22 @@ function getConfiguredCrossfadeSeconds() {
   return 0;
 }
 
-function transitionDeckToTrack(tr, allowCrossfade = false) {
-  const xfadeSec = allowCrossfade ? getConfiguredCrossfadeSeconds() : 0;
+function transitionDeckToTrack(tr, allowCrossfade = false, mode = playbackMode) {
+  const isNormalMode = mode !== "dj";
+  const xfadeSec = allowCrossfade ? getConfiguredCrossfadeSeconds(mode) : 0;
   const isAudioPlaying = !activeDeck.paused && !!activeDeck.src;
   const fullVol = effectiveTrackVol(tr, false);
 
   clearTimeout(djCrossfadeEndTimer);
   djCrossfadeEndTimer = null;
+  clearTimeout(normalCrossfadeTimer);
+  normalCrossfadeTimer = null;
   cancelVolumeRamp(deckA);
   cancelVolumeRamp(deckB);
+  if (normalCrossfading) {
+    normalCrossfading = false;
+    renderCrossfadePill();
+  }
 
   if (allowCrossfade && isAudioPlaying && xfadeSec > 0) {
     const xfadeMs = Math.max(600, Math.round(xfadeSec * 1000));
@@ -7924,6 +8174,11 @@ function transitionDeckToTrack(tr, allowCrossfade = false) {
     const incomingDeck = standbyDeck;
     activeDeck = incomingDeck;
     standbyDeck = outgoingDeck;
+
+    if (isNormalMode) {
+      normalCrossfading = true;
+      renderCrossfadePill();
+    }
 
     incomingDeck.dataset.trackId = tr.id;
     incomingDeck.dataset.transcoded = "0";
@@ -7938,6 +8193,10 @@ function transitionDeckToTrack(tr, allowCrossfade = false) {
           djCrossfadeEndTimer = null;
           cancelVolumeRamp(outgoingDeck);
           cancelVolumeRamp(incomingDeck);
+          if (isNormalMode && normalCrossfading) {
+            normalCrossfading = false;
+            renderCrossfadePill();
+          }
           activeDeck = outgoingDeck;
           standbyDeck = incomingDeck;
           outgoingDeck.dataset.trackId = tr.id;
@@ -7946,6 +8205,10 @@ function transitionDeckToTrack(tr, allowCrossfade = false) {
           setDeckVolume(outgoingDeck, fullVol);
           outgoingDeck.play().catch(e2 => handleDeckPlayRejection(outgoingDeck, tr, e2));
         } else {
+          if (isNormalMode && normalCrossfading) {
+            normalCrossfading = false;
+            renderCrossfadePill();
+          }
           handleDeckPlayRejection(incomingDeck, tr, err);
         }
       });
@@ -7957,6 +8220,10 @@ function transitionDeckToTrack(tr, allowCrossfade = false) {
       if (outgoingDeck !== activeDeck) {
         cancelVolumeRamp(outgoingDeck);
         try { outgoingDeck.pause(); outgoingDeck.currentTime = 0; } catch (e) {}
+      }
+      if (isNormalMode && normalCrossfading) {
+        normalCrossfading = false;
+        renderCrossfadePill();
       }
     }, xfadeMs + 150);
     return;
@@ -8031,7 +8298,7 @@ async function playTrackPreservingQueue(tr, opts = {}) {
     const insertIdx = playIndex >= 0 ? Math.min(playIndex + 1, playQueue.length) : 0;
     playQueue.splice(insertIdx, 0, tr);
     updateQueueCount();
-    playAtIndex(insertIdx, { crossfade: isAudioPlaying });
+    playAtIndex(insertIdx, { crossfade: xfEnabled && isAudioPlaying });
     refreshQueueModalPreservingScroll();
     showToast(`Playing "${tr.title}" (inserted in queue)`);
     return;
@@ -8097,7 +8364,7 @@ function playAtIndex(idx, opts = {}) {
   updateDJTeleprompterUI(null);
   playIndex = idx;
   const tr = playQueue[idx];
-  transitionDeckToTrack(tr, !!opts.crossfade);
+  transitionDeckToTrack(tr, !!opts.crossfade && xfEnabled, "normal");
   updateNowPlayingDisplay(tr);
 }
 function isStreamLockedMode() {
@@ -9514,7 +9781,7 @@ async function playDJSlot(idx, playIntroIfReady, opts = {}) {
   renderDJSlots();
 
   if (opts.crossfade && !introBreak) {
-    transitionDeckToTrack(slot.track, true);
+    transitionDeckToTrack(slot.track, true, "dj");
     return;
   }
 
@@ -9844,9 +10111,14 @@ async function refreshParty() {
 
     const st = env.state;
     const ql = document.getElementById("partyQueueList");
+    const qDot = document.getElementById("partyQueueLiveDot");
+    const aeBadge = document.getElementById("partyAutoExtendBadge");
+    if (qDot) qDot.className = partyLive ? "dot" : "dot dim";
     if (!st) {
       document.getElementById("partyQueueStats").textContent = "Standby";
+      if (aeBadge) aeBadge.classList.add("hidden");
       ql.innerHTML = '<div class="mono">Click "Start Party Mode" above or request any song with "+ Party" to launch the always-on jukebox!</div>';
+      refreshPartySearchQueuedStates();
       return;
     }
 
@@ -9854,6 +10126,7 @@ async function refreshParty() {
       ? `Active Audio Renderer: ${st.activeRendererName} (${st.isPlaying ? "Playing" : "Paused"})`
       : "Audio Renderer: Apple TV, Mac, or click 'Listen Along Here'";
     document.getElementById("partyQueueStats").textContent = `${st.tracks.length} queued · ${st.guests.length} guests`;
+    if (aeBadge) aeBadge.classList.toggle("hidden", !st.autoExtendEnabled);
 
     ql.innerHTML = "";
     if (!st.tracks.length) {
@@ -9863,11 +10136,14 @@ async function refreshParty() {
         const row = document.createElement("div");
         const eta = entry.plannedPlayAt ? new Date(entry.plannedPlayAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : (entry.isCurrent ? "NOW" : "PLAYED");
         row.className = "track-row" + (entry.isCurrent ? " playing" : (eta === "PLAYED" ? " played" : ""));
+        const reqTag = entry.isAutoExtended
+          ? ' · <span class="badge">AUTO-EXTEND</span>'
+          : (entry.addedBy ? ' · Req by <strong style="color:var(--magenta);">' + esc(entry.addedBy) + '</strong>' : '');
         row.innerHTML = `
           <img class="track-thumb" src="${artURL(entry.track.artworkHash)}" />
           <div class="track-main">
             <div class="track-name">${esc(entry.track.title)} ${entry.hasVoiceIntro ? '<span class="badge hires">MIC INTRO</span>' : ''}</div>
-            <div class="track-artist">${renderArtistLinksHTML(entry.track.artist)} ${entry.addedBy ? '· Req by <strong style="color:var(--magenta);">' + esc(entry.addedBy) + '</strong>' : ''}</div>
+            <div class="track-artist">${renderArtistLinksHTML(entry.track.artist)}${reqTag}</div>
           </div>
           <span class="badge ${entry.isCurrent ? 'mint' : ''}">${eta}</span>
           <span class="mono track-hide-sm">${fmtDur(entry.track.duration)}</span>
@@ -9891,10 +10167,12 @@ async function refreshParty() {
       : '<div class="mono">No chat messages yet.</div>';
     cf.scrollTop = cf.scrollHeight;
 
+    document.getElementById("optAutoExtend").checked = !!st.autoExtendEnabled;
     document.getElementById("optReReq").checked = !!st.allowReRequestPlayed;
     document.getElementById("optChat").checked = !!st.chatEnabled;
     document.getElementById("optStream").checked = !!st.streamingEnabled;
     document.getElementById("optIntroSec").value = st.maxIntroSeconds || 15;
+    refreshPartySearchQueuedStates();
   } catch (e) {}
 }
 
@@ -9916,10 +10194,16 @@ async function togglePartySession(confirmed = false) {
   await refreshParty();
 }
 async function partyCmd(action, extra = {}) {
-  await fetch("/api/party/host/command", {
+  const res = await fetch("/api/party/host/command", {
     method: "POST", headers: { ...HEADERS, "Content-Type": "application/json" },
     body: JSON.stringify({ action, ...extra })
   });
+  try {
+    const data = await res.json();
+    if (action === "autoExtendNow" && data?.message) {
+      showToast(data.message);
+    }
+  } catch (_) {}
   await refreshParty();
 }
 async function addTrackToParty(trackId, title) {
@@ -9931,29 +10215,139 @@ async function addTrackToParty(trackId, title) {
   showToast(data.message || `Added "${title}" to Party Mode`);
   refreshParty();
 }
-function onPartyQuickSearch() {
-  clearTimeout(partySearchTimer);
-  const q = document.getElementById("partyQuickSearch").value.trim();
-  if (!q) { document.getElementById("partyQuickResults").innerHTML = ""; return; }
-  partySearchTimer = setTimeout(async () => {
-    const res = await fetch(`/api/v2/web/tracks?q=${encodeURIComponent(q)}&limit=8`, { headers: HEADERS });
-    const data = await res.json();
-    const box = document.getElementById("partyQuickResults");
-    box.innerHTML = "";
-    for (const tr of data.tracks || []) {
-      const row = document.createElement("div");
-      row.className = "track-row";
-      row.innerHTML = `
-        <img class="track-thumb" src="${artURL(tr.artworkHash)}" />
-        <div class="track-main"><div class="track-name">${esc(tr.title)}</div><div class="track-artist">${renderArtistLinksHTML(tr.artist)} · ${esc(tr.album)}</div></div>
-        <span class="badge track-hide-sm">${esc(tr.format)}</span>
-        <span class="mono track-hide-sm">${fmtDur(tr.duration)}</span>
-        <button class="btn btn-mag btn-sm">+ Add</button>
-      `;
-      row.querySelector("button").onclick = () => addTrackToParty(tr.id, tr.title);
-      box.appendChild(row);
+function partyUpNextSet() {
+  const set = new Set();
+  const tracks = partyStateCache?.tracks;
+  if (Array.isArray(tracks)) {
+    for (const entry of tracks) {
+      if (!entry.isPlayed && entry.track?.id) set.add(entry.track.id);
     }
-  }, 200);
+  }
+  return set;
+}
+function refreshPartySearchQueuedStates() {
+  const box = document.getElementById("partyQuickResults");
+  if (!box) return;
+  const queued = partyUpNextSet();
+  box.querySelectorAll(".party-search-row").forEach(row => {
+    const id = row.dataset.trackId;
+    const btn = row.querySelector("button[data-add-btn]");
+    if (!id || !btn) return;
+    const inQ = queued.has(id);
+    btn.disabled = inQ;
+    btn.className = inQ ? "btn btn-mint btn-sm" : "btn btn-mag btn-sm";
+    btn.textContent = inQ ? "✓ In Queue" : "+ Add";
+  });
+}
+function clearPartyQuickSearch(focusInput = false) {
+  clearTimeout(partySearchTimer);
+  partySearchSeq++;
+  if (partySearchAbort) {
+    try { partySearchAbort.abort(); } catch (_) {}
+    partySearchAbort = null;
+  }
+  const inp = document.getElementById("partyQuickSearch");
+  if (inp) {
+    inp.value = "";
+    if (focusInput) inp.focus();
+  }
+  document.getElementById("partyQuickClearBtn")?.classList.add("hidden");
+  document.getElementById("partySearchPanel")?.classList.add("hidden");
+  const box = document.getElementById("partyQuickResults");
+  if (box) box.innerHTML = "";
+  const meta = document.getElementById("partySearchMeta");
+  if (meta) meta.textContent = "";
+}
+function onPartyQuickSearchKey(e) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    clearPartyQuickSearch(false);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    onPartyQuickSearch(true);
+  }
+}
+function onPartyQuickSearch(immediate = false) {
+  clearTimeout(partySearchTimer);
+  const inp = document.getElementById("partyQuickSearch");
+  const q = (inp?.value || "").trim();
+  const clearBtn = document.getElementById("partyQuickClearBtn");
+  const panel = document.getElementById("partySearchPanel");
+  const meta = document.getElementById("partySearchMeta");
+  const box = document.getElementById("partyQuickResults");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+  if (!q) {
+    clearPartyQuickSearch(false);
+    return;
+  }
+  if (panel) panel.classList.remove("hidden");
+  if (meta) meta.textContent = "Searching...";
+
+  const runSearch = async () => {
+    if (partySearchAbort) {
+      try { partySearchAbort.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    partySearchAbort = controller;
+    const seq = ++partySearchSeq;
+
+    try {
+      const res = await fetch(`/api/party/tracks?q=${encodeURIComponent(q)}&limit=10`, {
+        headers: HEADERS,
+        signal: controller.signal,
+        cache: "no-store"
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (seq !== partySearchSeq || (document.getElementById("partyQuickSearch")?.value || "").trim() !== q) {
+        return;
+      }
+
+      const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+      const total = Number(data.totalMatches || tracks.length);
+      if (meta) {
+        meta.textContent = tracks.length
+          ? `Showing ${tracks.length} of ${total.toLocaleString()} match${total === 1 ? "" : "es"} · best hits first`
+          : `0 matches for "${q}"`;
+      }
+      box.innerHTML = "";
+      if (!tracks.length) {
+        box.innerHTML = `<div class="mono" style="padding:6px 2px;">No matching tracks found for "${esc(q)}".</div>`;
+        return;
+      }
+
+      const queued = partyUpNextSet();
+      for (const tr of tracks) {
+        const inQueue = Boolean(tr.inUpNext) || queued.has(tr.id);
+        const row = document.createElement("div");
+        row.className = "track-row party-search-row";
+        row.dataset.trackId = tr.id;
+        const stars = tr.userRating > 0 ? ` · ${"★".repeat(tr.userRating)}` : "";
+        row.innerHTML = `
+          <img class="track-thumb" src="${artURL(tr.artworkHash)}" />
+          <div class="track-main"><div class="track-name">${esc(tr.title)}</div><div class="track-artist">${renderArtistLinksHTML(tr.artist)} · ${esc(tr.album)}${stars}</div></div>
+          <span class="badge track-hide-sm">${esc(tr.format)}</span>
+          <span class="mono track-hide-sm">${fmtDur(tr.duration)}</span>
+          <button type="button" data-add-btn="1" class="btn ${inQueue ? "btn-mint" : "btn-mag"} btn-sm" ${inQueue ? "disabled" : ""}>${inQueue ? "✓ In Queue" : "+ Add"}</button>
+        `;
+        const btn = row.querySelector("button[data-add-btn]");
+        btn.onclick = () => {
+          btn.disabled = true;
+          btn.className = "btn btn-mint btn-sm";
+          btn.textContent = "✓ In Queue";
+          addTrackToParty(tr.id, tr.title);
+        };
+        box.appendChild(row);
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== partySearchSeq) return;
+      if (meta) meta.textContent = "Search failed";
+      if (box) box.innerHTML = `<div class="mono" style="color:var(--coral);padding:6px 2px;">Search error (${esc(err?.message || "network")}). Try typing again.</div>`;
+    }
+  };
+
+  partySearchTimer = setTimeout(runSearch, immediate ? 0 : 120);
 }
 async function sendHostChat() {
   const inp = document.getElementById("hostChatInput");
@@ -9964,6 +10358,7 @@ async function sendHostChat() {
 }
 async function savePartySettings() {
   await partyCmd("updateSettings", {
+    autoExtendEnabled: document.getElementById("optAutoExtend").checked,
     allowReRequestPlayed: document.getElementById("optReReq").checked,
     chatEnabled: document.getElementById("optChat").checked,
     streamingEnabled: document.getElementById("optStream").checked,
