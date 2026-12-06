@@ -2,7 +2,9 @@ package db
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -131,5 +133,139 @@ func TestPlaylistUUIDCanonicalizationAndDeduplication(t *testing.T) {
 	custom, err := store.GetPlaylist("pl-custom-1")
 	if err != nil || custom == nil || custom.ID != "pl-custom-1" {
 		t.Fatalf("GetPlaylist(custom) = (%+v, %v)", custom, err)
+	}
+}
+
+func TestPointLookupsCatalogVersionAndConcurrentWALReads(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "wal_test.sqlite")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 4); err != nil {
+		t.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	v0 := store.CatalogVersion()
+	if v0 == 0 {
+		t.Fatalf("expected non-zero initial CatalogVersion")
+	}
+
+	// Missing point lookups should return (nil, nil)
+	if st, err := store.GetTrackStats("missing"); err != nil || st != nil {
+		t.Fatalf("GetTrackStats(missing) = (%+v, %v), want (nil, nil)", st, err)
+	}
+	if ae, err := store.GetAlbumEditorial("missing"); err != nil || ae != nil {
+		t.Fatalf("GetAlbumEditorial(missing) = (%+v, %v), want (nil, nil)", ae, err)
+	}
+	if are, err := store.GetArtistEditorial("missing"); err != nil || are != nil {
+		t.Fatalf("GetArtistEditorial(missing) = (%+v, %v), want (nil, nil)", are, err)
+	}
+
+	now := time.Now().UTC()
+	if _, err := store.CommitScanDelta("lib1", []TrackRecord{{
+		TrackKey:     "tk-1",
+		LibraryID:    "lib1",
+		RelativePath: "Dua Lipa/Levitating.flac",
+		Title:        "Levitating",
+		Artist:       "Dua Lipa",
+		Album:        "Future Nostalgia",
+		Format:       "flac",
+		ModifiedAt:   now,
+	}}, nil, 1, 1000, 10); err != nil {
+		t.Fatalf("CommitScanDelta: %v", err)
+	}
+	v1 := store.CatalogVersion()
+	if v1 <= v0 {
+		t.Fatalf("CatalogVersion did not bump after CommitScanDelta: v0=%d v1=%d", v0, v1)
+	}
+
+	if _, err := store.SetTrackRating("tk-1", 5); err != nil {
+		t.Fatalf("SetTrackRating: %v", err)
+	}
+	v2 := store.CatalogVersion()
+	if v2 <= v1 {
+		t.Fatalf("CatalogVersion did not bump after SetTrackRating: v1=%d v2=%d", v1, v2)
+	}
+
+	st, err := store.GetTrackStats("tk-1")
+	if err != nil || st == nil || st.UserRating == nil || *st.UserRating != 5 {
+		t.Fatalf("GetTrackStats(tk-1) = (%+v, %v), want rating 5", st, err)
+	}
+
+	lbl := "Warner"
+	if err := store.MergeAlbumEditorial([]AlbumEditorial{{
+		AlbumKey:  "future nostalgia",
+		Label:     &lbl,
+		Genres:    []string{"Pop"},
+		FetchedAt: now,
+	}}); err != nil {
+		t.Fatalf("MergeAlbumEditorial: %v", err)
+	}
+	v3 := store.CatalogVersion()
+	if v3 <= v2 {
+		t.Fatalf("CatalogVersion did not bump after MergeAlbumEditorial: v2=%d v3=%d", v2, v3)
+	}
+	ae, err := store.GetAlbumEditorial("  FUTURE NOSTALGIA ")
+	if err != nil || ae == nil || ae.Label == nil || *ae.Label != "Warner" {
+		t.Fatalf("GetAlbumEditorial = (%+v, %v), want label Warner", ae, err)
+	}
+
+	nat := "British"
+	if err := store.MergeArtistEditorial([]ArtistEditorial{{
+		ArtistKey:         "dua lipa",
+		ArtistNationality: &nat,
+		FetchedAt:         now,
+	}}); err != nil {
+		t.Fatalf("MergeArtistEditorial: %v", err)
+	}
+	v4 := store.CatalogVersion()
+	if v4 <= v3 {
+		t.Fatalf("CatalogVersion did not bump after MergeArtistEditorial: v3=%d v4=%d", v3, v4)
+	}
+	are, err := store.GetArtistEditorial("DUA LIPA")
+	if err != nil || are == nil || are.ArtistNationality == nil || *are.ArtistNationality != "British" {
+		t.Fatalf("GetArtistEditorial = (%+v, %v), want British", are, err)
+	}
+
+	// Concurrent WAL reads while writing
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				if _, err := store.LoadAllTracks(); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := store.GetTrackStats("tk-1"); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := store.UpsertTrackAnalysis(TrackAnalysis{
+				TrackKey:   fmt.Sprintf("tk-an-%d", i),
+				BPM:        120 + float64(i),
+				AnalyzedAt: now,
+			}); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent WAL read/write error: %v", err)
 	}
 }

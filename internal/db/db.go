@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -259,15 +260,19 @@ type TrackAnalysis struct {
 }
 
 type Store struct {
-	sql *sql.DB
-	mu  sync.RWMutex
+	sql            *sql.DB
+	readSQL        *sql.DB
+	mu             sync.Mutex
+	catalogVersion atomic.Uint64
 }
 
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-32768)&_pragma=temp_store(MEMORY)", path)
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -275,15 +280,58 @@ func Open(path string) (*Store, error) {
 	conn.SetMaxOpenConns(1) // Serialize writes cleanly on SQLite WAL
 
 	s := &Store{sql: conn}
+	s.catalogVersion.Store(1)
 	if err := s.migrate(); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
+
+	if path == ":memory:" || strings.HasPrefix(path, "file::memory:") {
+		s.readSQL = conn
+	} else {
+		readDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=cache_size(-32768)&_pragma=temp_store(MEMORY)", path)
+		readConn, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		readConn.SetMaxOpenConns(4)
+		s.readSQL = readConn
+	}
 	return s, nil
 }
 
+func (s *Store) reader() *sql.DB {
+	if s.readSQL != nil {
+		return s.readSQL
+	}
+	return s.sql
+}
+
+// CatalogVersion returns a monotonically increasing version incremented whenever
+// catalog tracks, stats, ratings, analysis, or editorial data change.
+func (s *Store) CatalogVersion() uint64 {
+	v := s.catalogVersion.Load()
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+func (s *Store) bumpCatalogVersion() {
+	s.catalogVersion.Add(1)
+}
+
 func (s *Store) Close() error {
-	return s.sql.Close()
+	var err1 error
+	if s.readSQL != nil && s.readSQL != s.sql {
+		err1 = s.readSQL.Close()
+	}
+	err2 := s.sql.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
 
 func (s *Store) migrate() error {
@@ -571,9 +619,7 @@ func (s *Store) UpsertLibrary(id, name, rootPath string, shardCount int) error {
 }
 
 func (s *Store) GetLibrary(id string) (*LibraryMeta, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	row := s.sql.QueryRow(`
+	row := s.reader().QueryRow(`
 		SELECT id, name, root_path, shard_count, current_revision, min_delta_revision, track_count, total_bytes, last_scanned_at
 		FROM libraries WHERE id = ?
 	`, id)
@@ -590,9 +636,7 @@ func (s *Store) GetLibrary(id string) (*LibraryMeta, error) {
 }
 
 func (s *Store) ListLibraries() ([]LibraryMeta, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`
+	rows, err := s.reader().Query(`
 		SELECT id, name, root_path, shard_count, current_revision, min_delta_revision, track_count, total_bytes, last_scanned_at
 		FROM libraries ORDER BY name ASC
 	`)
@@ -618,9 +662,7 @@ func (s *Store) ListLibraries() ([]LibraryMeta, error) {
 
 // LoadTracksByLibrary loads all cached tracks for incremental comparison.
 func (s *Store) LoadTracksByLibrary(libraryID string) (map[string]TrackRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT relative_path, json FROM tracks WHERE library_id = ?`, libraryID)
+	rows, err := s.reader().Query(`SELECT relative_path, json FROM tracks WHERE library_id = ?`, libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -642,9 +684,7 @@ func (s *Store) LoadTracksByLibrary(libraryID string) (map[string]TrackRecord, e
 
 // LoadAllTracks returns every track across all libraries.
 func (s *Store) LoadAllTracks() ([]TrackRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM tracks`)
+	rows, err := s.reader().Query(`SELECT json FROM tracks`)
 	if err != nil {
 		return nil, err
 	}
@@ -666,9 +706,7 @@ func (s *Store) LoadAllTracks() ([]TrackRecord, error) {
 
 // LoadTracksInShard loads all tracks in a specific library shard, deterministically ordered.
 func (s *Store) LoadTracksInShard(libraryID string, shardID int) ([]TrackRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM tracks WHERE library_id = ? AND shard_id = ? ORDER BY relative_path ASC`, libraryID, shardID)
+	rows, err := s.reader().Query(`SELECT json FROM tracks WHERE library_id = ? AND shard_id = ? ORDER BY relative_path ASC`, libraryID, shardID)
 	if err != nil {
 		return nil, err
 	}
@@ -690,9 +728,7 @@ func (s *Store) LoadTracksInShard(libraryID string, shardID int) ([]TrackRecord,
 
 // FindTrackByID looks up a track by either track_key or legacy_id.
 func (s *Store) FindTrackByID(id string) (*TrackRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	row := s.sql.QueryRow(`SELECT json FROM tracks WHERE track_key = ? OR legacy_id = ? LIMIT 1`, id, id)
+	row := s.reader().QueryRow(`SELECT json FROM tracks WHERE track_key = ? OR legacy_id = ? LIMIT 1`, id, id)
 	var raw string
 	if err := row.Scan(&raw); err != nil {
 		return nil, err
@@ -827,6 +863,7 @@ func (s *Store) CommitScanDelta(
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.bumpCatalogVersion()
 	return newRevision, nil
 }
 
@@ -848,9 +885,7 @@ func (s *Store) SaveShardMeta(meta ShardMeta) error {
 }
 
 func (s *Store) ListShards(libraryID string) ([]ShardMeta, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`
+	rows, err := s.reader().Query(`
 		SELECT library_id, shard_id, sha256, track_count, compressed_bytes, uncompressed_bytes, updated_at_rev
 		FROM shards WHERE library_id = ? ORDER BY shard_id ASC
 	`, libraryID)
@@ -871,9 +906,7 @@ func (s *Store) ListShards(libraryID string) ([]ShardMeta, error) {
 
 // LoadDeltaSince returns collapsed net upserts & deletes strictly after sinceRev.
 func (s *Store) LoadDeltaSince(libraryID string, sinceRev int) (upserted []TrackRecord, removedKeys []string, removedRelPaths []string, err error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`
+	rows, err := s.reader().Query(`
 		SELECT op, track_key, relative_path, track_json
 		FROM index_changelog
 		WHERE library_id = ? AND revision > ?
@@ -928,14 +961,12 @@ func (s *Store) LoadDeltaSince(libraryID string, sinceRev int) (upserted []Track
 // --- Shared Library State (Playlists, Stats, Ratings, Podcasts, Editorial) ---
 
 func (s *Store) ListPlaylists(includeDeleted bool) ([]SharedPlaylist, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	q := `SELECT json FROM playlists`
 	if !includeDeleted {
 		q += ` WHERE deleted = 0`
 	}
 	q += ` ORDER BY updated_at ASC`
-	rows, err := s.sql.Query(q)
+	rows, err := s.reader().Query(q)
 	if err != nil {
 		return nil, err
 	}
@@ -974,13 +1005,11 @@ func (s *Store) ListPlaylists(includeDeleted bool) ([]SharedPlaylist, error) {
 }
 
 func (s *Store) GetPlaylist(id string) (*SharedPlaylist, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	canon := CanonicalPlaylistID(id)
 	var raw string
-	err := s.sql.QueryRow(`SELECT json FROM playlists WHERE id = ? AND deleted = 0`, canon).Scan(&raw)
+	err := s.reader().QueryRow(`SELECT json FROM playlists WHERE id = ? AND deleted = 0`, canon).Scan(&raw)
 	if err == sql.ErrNoRows {
-		err = s.sql.QueryRow(`SELECT json FROM playlists WHERE LOWER(id) = LOWER(?) AND deleted = 0 LIMIT 1`, canon).Scan(&raw)
+		err = s.reader().QueryRow(`SELECT json FROM playlists WHERE LOWER(id) = LOWER(?) AND deleted = 0 LIMIT 1`, canon).Scan(&raw)
 	}
 	if err != nil {
 		return nil, err
@@ -1105,9 +1134,7 @@ func (s *Store) MergePlaylists(incoming []SharedPlaylist) error {
 }
 
 func (s *Store) ListTrackStats() ([]SharedTrackStats, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM track_stats`)
+	rows, err := s.reader().Query(`SELECT json FROM track_stats`)
 	if err != nil {
 		return nil, err
 	}
@@ -1124,6 +1151,27 @@ func (s *Store) ListTrackStats() ([]SharedTrackStats, error) {
 		}
 	}
 	return out, nil
+}
+
+// GetTrackStats returns a single SharedTrackStats row by track_id (or nil, nil if absent).
+func (s *Store) GetTrackStats(trackID string) (*SharedTrackStats, error) {
+	tid := strings.TrimSpace(trackID)
+	if tid == "" {
+		return nil, nil
+	}
+	var raw string
+	err := s.reader().QueryRow(`SELECT json FROM track_stats WHERE track_id = ? LIMIT 1`, tid).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var item SharedTrackStats
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 func timeAfterPtr(a, b *time.Time) bool {
@@ -1237,17 +1285,21 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if len(incoming) > 0 {
+		s.bumpCatalogVersion()
+	}
+	return nil
 }
 
 func (s *Store) ListAlbumRatings(includeDeleted bool) ([]SharedAlbumRating, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	q := `SELECT json FROM album_ratings`
 	if !includeDeleted {
 		q += ` WHERE deleted = 0`
 	}
-	rows, err := s.sql.Query(q)
+	rows, err := s.reader().Query(q)
 	if err != nil {
 		return nil, err
 	}
@@ -1298,17 +1350,21 @@ func (s *Store) MergeAlbumRatings(incoming []SharedAlbumRating) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if len(incoming) > 0 {
+		s.bumpCatalogVersion()
+	}
+	return nil
 }
 
 func (s *Store) ListPodcasts(includeDeleted bool) ([]SharedPodcastFeed, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	q := `SELECT json FROM podcasts`
 	if !includeDeleted {
 		q += ` WHERE deleted = 0`
 	}
-	rows, err := s.sql.Query(q)
+	rows, err := s.reader().Query(q)
 	if err != nil {
 		return nil, err
 	}
@@ -1366,9 +1422,7 @@ func (s *Store) MergePodcasts(incoming []SharedPodcastFeed) error {
 }
 
 func (s *Store) ListAlbumEditorial() ([]AlbumEditorial, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM album_editorial`)
+	rows, err := s.reader().Query(`SELECT json FROM album_editorial`)
 	if err != nil {
 		return nil, err
 	}
@@ -1385,6 +1439,27 @@ func (s *Store) ListAlbumEditorial() ([]AlbumEditorial, error) {
 		}
 	}
 	return out, nil
+}
+
+// GetAlbumEditorial returns a single AlbumEditorial row by album_key (or nil, nil if absent).
+func (s *Store) GetAlbumEditorial(albumKey string) (*AlbumEditorial, error) {
+	key := strings.ToLower(strings.TrimSpace(albumKey))
+	if key == "" {
+		return nil, nil
+	}
+	var raw string
+	err := s.reader().QueryRow(`SELECT json FROM album_editorial WHERE album_key = ? LIMIT 1`, key).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var item AlbumEditorial
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 func (s *Store) MergeAlbumEditorial(incoming []AlbumEditorial) error {
@@ -1487,13 +1562,17 @@ func (s *Store) MergeAlbumEditorial(incoming []AlbumEditorial) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if len(incoming) > 0 {
+		s.bumpCatalogVersion()
+	}
+	return nil
 }
 
 func (s *Store) ListArtistEditorial() ([]ArtistEditorial, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM artist_editorial`)
+	rows, err := s.reader().Query(`SELECT json FROM artist_editorial`)
 	if err != nil {
 		return nil, err
 	}
@@ -1510,6 +1589,27 @@ func (s *Store) ListArtistEditorial() ([]ArtistEditorial, error) {
 		}
 	}
 	return out, nil
+}
+
+// GetArtistEditorial returns a single ArtistEditorial row by artist_key (or nil, nil if absent).
+func (s *Store) GetArtistEditorial(artistKey string) (*ArtistEditorial, error) {
+	key := strings.ToLower(strings.TrimSpace(artistKey))
+	if key == "" {
+		return nil, nil
+	}
+	var raw string
+	err := s.reader().QueryRow(`SELECT json FROM artist_editorial WHERE artist_key = ? LIMIT 1`, key).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var item ArtistEditorial
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 func (s *Store) MergeArtistEditorial(incoming []ArtistEditorial) error {
@@ -1616,14 +1716,18 @@ func (s *Store) MergeArtistEditorial(incoming []ArtistEditorial) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if len(incoming) > 0 {
+		s.bumpCatalogVersion()
+	}
+	return nil
 }
 
 func (s *Store) GetKV(key string) (string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var val string
-	if err := s.sql.QueryRow(`SELECT value FROM kv_store WHERE key = ?`, key).Scan(&val); err != nil {
+	if err := s.reader().QueryRow(`SELECT value FROM kv_store WHERE key = ?`, key).Scan(&val); err != nil {
 		return "", false
 	}
 	return val, true
@@ -1687,6 +1791,7 @@ func (s *Store) BackfillTrackMetadata(trackKey string, year *int, genre *string)
 	if _, err := s.sql.Exec(`UPDATE tracks SET json = ? WHERE track_key = ?`, string(updatedRaw), trackKey); err != nil {
 		return false, err
 	}
+	s.bumpCatalogVersion()
 	return true, nil
 }
 
@@ -1744,6 +1849,9 @@ func (s *Store) BackfillTrackArtwork(trackKeys []string, artworkHash string) ([]
 
 	if err = tx.Commit(); err != nil {
 		return nil, err
+	}
+	if len(updated) > 0 {
+		s.bumpCatalogVersion()
 	}
 	return updated, nil
 }
@@ -1835,6 +1943,9 @@ func (s *Store) RecordTrackDeltaUpdates(updated []TrackRecord, maxDeltaRevs int)
 	if err = tx.Commit(); err != nil {
 		return nil, nil, err
 	}
+	if len(revisions) > 0 {
+		s.bumpCatalogVersion()
+	}
 	return revisions, dirtyShards, nil
 }
 
@@ -1898,6 +2009,9 @@ func (s *Store) UpsertTrackAnalysis(a TrackAnalysis) error {
 			version=excluded.version
 	`, a.TrackKey, a.BPM, a.VocalStartSec, a.VocalEndSec, a.IntroSilenceSec, a.OutroSilenceSec,
 		a.Energy, a.LoudnessDB, a.PeakLinear, a.PeakDB, a.NormGainDB, a.Genre, string(tagsRaw), afRaw, a.AnalyzedAt.Unix(), a.Version)
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
 	return err
 }
 
@@ -2088,16 +2202,17 @@ func (s *Store) MergeTrackAnalysis(incoming []TrackAnalysis) (int, error) {
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
+	if mergedCount > 0 {
+		s.bumpCatalogVersion()
+	}
 	return mergedCount, nil
 }
 
 func (s *Store) GetTrackAnalysis(trackKey string) (TrackAnalysis, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var a TrackAnalysis
 	var tagsRaw, afRaw string
 	var ts int64
-	err := s.sql.QueryRow(`
+	err := s.reader().QueryRow(`
 		SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
 		       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
 		FROM track_analysis WHERE track_key=?`, trackKey).
@@ -2116,9 +2231,7 @@ func (s *Store) GetTrackAnalysis(trackKey string) (TrackAnalysis, bool) {
 }
 
 func (s *Store) ListTrackAnalysisMap() (map[string]TrackAnalysis, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`
+	rows, err := s.reader().Query(`
 		SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
 		       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
 		FROM track_analysis`)
@@ -2148,17 +2261,15 @@ func (s *Store) ListTrackAnalysisMap() (map[string]TrackAnalysis, error) {
 
 // ListTrackAnalysis returns TrackAnalysis records optionally filtered by analyzed_at >= sinceUnix.
 func (s *Store) ListTrackAnalysis(sinceUnix int64) ([]TrackAnalysis, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var rows *sql.Rows
 	var err error
 	if sinceUnix > 0 {
-		rows, err = s.sql.Query(`
+		rows, err = s.reader().Query(`
 			SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
 			       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
 			FROM track_analysis WHERE analyzed_at >= ?`, sinceUnix)
 	} else {
-		rows, err = s.sql.Query(`
+		rows, err = s.reader().Query(`
 			SELECT track_key, bpm, vocal_start_sec, vocal_end_sec, intro_silence_sec, outro_silence_sec,
 			       energy, loudness_db, peak_linear, peak_db, norm_gain_db, genre, tags_json, audio_features_json, analyzed_at, version
 			FROM track_analysis`)
@@ -2211,6 +2322,9 @@ func (s *Store) SetTrackRating(trackID string, rating int) (SharedTrackStats, er
 		INSERT INTO track_stats (track_id, updated_at, json) VALUES (?, ?, ?)
 		ON CONFLICT(track_id) DO UPDATE SET updated_at=excluded.updated_at, json=excluded.json
 	`, item.TrackID, item.UpdatedAt.Unix(), string(raw))
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
 	return item, err
 }
 
@@ -2236,5 +2350,8 @@ func (s *Store) SetAlbumRating(albumKey string, rating int) (SharedAlbumRating, 
 		INSERT INTO album_ratings (album_key, updated_at, deleted, json) VALUES (?, ?, ?, ?)
 		ON CONFLICT(album_key) DO UPDATE SET updated_at=excluded.updated_at, deleted=excluded.deleted, json=excluded.json
 	`, item.AlbumKey, item.UpdatedAt.Unix(), del, string(raw))
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
 	return item, err
 }

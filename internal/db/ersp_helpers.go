@@ -318,9 +318,7 @@ func (s *Store) RecordSyncClient(st SyncClientStatus) error {
 
 // ListSyncClients returns all known ERSP v1 sync clients ordered by most recent sync first.
 func (s *Store) ListSyncClients() ([]SyncClientStatus, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.sql.Query(`SELECT json FROM sync_clients ORDER BY last_sync_at DESC`)
+	rows, err := s.reader().Query(`SELECT json FROM sync_clients ORDER BY last_sync_at DESC`)
 	if err != nil {
 		return nil, err
 	}
