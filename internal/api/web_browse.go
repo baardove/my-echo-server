@@ -160,94 +160,92 @@ func formatQualityDetail(tr db.TrackRecord) string {
 	return ""
 }
 
-func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	query := strings.TrimSpace(q.Get("q"))
-	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
-	sortMode := strings.ToLower(strings.TrimSpace(q.Get("sort")))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	if offset < 0 {
-		offset = 0
-	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit <= 0 {
-		limit = 60
-	}
-	if limit > 200 {
-		limit = 200
-	}
+type trackFilterParams struct {
+	minRating         int
+	avoidMaxRating    int
+	exactRating       int
+	unratedOnly       bool
+	genreFilter       string
+	tagFilter         string
+	eraFilter         string
+	nationalityFilter string
+	audienceFilter    string
+	formatFilter      string
+	bpmMin            float64
+	bpmMax            float64
+	durationMin       float64
+	durationMax       float64
+}
 
-	tracks, err := s.store.LoadAllTracks()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-
+func parseTrackFilterParams(q url.Values) trackFilterParams {
 	minRating, _ := strconv.Atoi(q.Get("minRating"))
 	avoidMaxRating, _ := strconv.Atoi(q.Get("avoidMaxRating"))
 	exactRating, _ := strconv.Atoi(q.Get("exactRating"))
-	unratedOnly := parseBoolQuery(q.Get("unratedOnly"))
-	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
-	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
-	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
-	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
-	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
-	formatFilter := strings.ToLower(strings.TrimSpace(q.Get("format")))
 	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
 	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
-	durationMin := parseDurationFilter(q.Get("durationMin"))
-	durationMax := parseDurationFilter(q.Get("durationMax"))
-
-	statsMap := s.loadTrackStatsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
-
-	var items []webTrackDTO
-	tokens := parseSimpleTokens(query)
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-		if !ratingMatchesFilter(dto.UserRating, minRating, avoidMaxRating, exactRating, unratedOnly) {
-			continue
-		}
-		if genreFilter != "" && !matchesAnyCSV(genreFilter, func(g string) bool { return trackMatchesGenre(dto, g) }) {
-			continue
-		}
-		if tagFilter != "" && !matchesAnyCSV(tagFilter, func(t string) bool { return trackMatchesTag(dto, t) }) {
-			continue
-		}
-		if eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", eraFilter) {
-			continue
-		}
-		if nationalityFilter != "" && !matchesAnyCSV(nationalityFilter, func(n string) bool { return trackMatchesNationality(dto.ArtistNationality, n) }) {
-			continue
-		}
-		if audienceFilter != "" && !matchesAnyCSV(audienceFilter, func(a string) bool { return trackMatchesAudience(dto.Audience, a) }) {
-			continue
-		}
-		if formatFilter != "" && !matchesAnyCSV(formatFilter, func(f string) bool { return trackMatchesFormat(dto, f) }) {
-			continue
-		}
-		if bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < bpmMin) {
-			continue
-		}
-		if bpmMax > 0 && (dto.BPM <= 0 || dto.BPM > bpmMax) {
-			continue
-		}
-		if durationMin > 0 && (dto.Duration <= 0 || dto.Duration < durationMin) {
-			continue
-		}
-		if durationMax > 0 && (dto.Duration <= 0 || dto.Duration > durationMax) {
-			continue
-		}
-		if len(tokens) > 0 && !matchesWebTokens(dto, scope, tokens) {
-			continue
-		}
-		items = append(items, dto)
+	return trackFilterParams{
+		minRating:         minRating,
+		avoidMaxRating:    avoidMaxRating,
+		exactRating:       exactRating,
+		unratedOnly:       parseBoolQuery(q.Get("unratedOnly")),
+		genreFilter:       strings.ToLower(strings.TrimSpace(q.Get("genre"))),
+		tagFilter:         strings.ToLower(strings.TrimSpace(q.Get("tag"))),
+		eraFilter:         strings.ToLower(strings.TrimSpace(q.Get("era"))),
+		nationalityFilter: strings.ToLower(strings.TrimSpace(q.Get("nationality"))),
+		audienceFilter:    strings.ToLower(strings.TrimSpace(q.Get("audience"))),
+		formatFilter:      strings.ToLower(strings.TrimSpace(q.Get("format"))),
+		bpmMin:            bpmMin,
+		bpmMax:            bpmMax,
+		durationMin:       parseDurationFilter(q.Get("durationMin")),
+		durationMax:       parseDurationFilter(q.Get("durationMax")),
 	}
+}
 
+func (f trackFilterParams) hasAny() bool {
+	return f.minRating > 0 || f.avoidMaxRating > 0 || f.exactRating > 0 || f.unratedOnly ||
+		f.genreFilter != "" || f.tagFilter != "" || f.eraFilter != "" ||
+		f.nationalityFilter != "" || f.audienceFilter != "" || f.formatFilter != "" ||
+		f.bpmMin > 0 || f.bpmMax > 0 || f.durationMin > 0 || f.durationMax > 0
+}
+
+func (f trackFilterParams) matchesTrack(dto webTrackDTO) bool {
+	if !ratingMatchesFilter(dto.UserRating, f.minRating, f.avoidMaxRating, f.exactRating, f.unratedOnly) {
+		return false
+	}
+	if f.genreFilter != "" && !matchesAnyCSV(f.genreFilter, func(g string) bool { return trackMatchesGenre(dto, g) }) {
+		return false
+	}
+	if f.tagFilter != "" && !matchesAnyCSV(f.tagFilter, func(t string) bool { return trackMatchesTag(dto, t) }) {
+		return false
+	}
+	if f.eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", f.eraFilter) {
+		return false
+	}
+	if f.nationalityFilter != "" && !matchesAnyCSV(f.nationalityFilter, func(n string) bool { return trackMatchesNationality(dto.ArtistNationality, n) }) {
+		return false
+	}
+	if f.audienceFilter != "" && !matchesAnyCSV(f.audienceFilter, func(a string) bool { return trackMatchesAudience(dto.Audience, a) }) {
+		return false
+	}
+	if f.formatFilter != "" && !matchesAnyCSV(f.formatFilter, func(fm string) bool { return trackMatchesFormat(dto, fm) }) {
+		return false
+	}
+	if f.bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < f.bpmMin) {
+		return false
+	}
+	if f.bpmMax > 0 && (dto.BPM <= 0 || dto.BPM > f.bpmMax) {
+		return false
+	}
+	if f.durationMin > 0 && (dto.Duration <= 0 || dto.Duration < f.durationMin) {
+		return false
+	}
+	if f.durationMax > 0 && (dto.Duration <= 0 || dto.Duration > f.durationMax) {
+		return false
+	}
+	return true
+}
+
+func sortWebTrackSlice(items []webTrackDTO, sortMode string) {
 	switch sortMode {
 	case "recent":
 		sort.Slice(items, func(i, j int) bool {
@@ -268,8 +266,9 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 			if yi != yj {
 				return yi > yj
 			}
-			if strings.ToLower(items[i].Album) != strings.ToLower(items[j].Album) {
-				return strings.ToLower(items[i].Album) < strings.ToLower(items[j].Album)
+			ai, aj := strings.ToLower(items[i].Album), strings.ToLower(items[j].Album)
+			if ai != aj {
+				return ai < aj
 			}
 			return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
 		})
@@ -296,37 +295,226 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 			return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
 		})
 	default:
-		if len(tokens) > 0 && (sortMode == "" || sortMode == "relevance") {
-			scoreMap := make(map[string]int, len(items))
-			for _, it := range items {
-				scoreMap[it.ID] = scoreWebTrackMatch(it, scope, tokens)
+		sort.Slice(items, func(i, j int) bool {
+			ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
+			if ti != tj {
+				return ti < tj
 			}
-			sort.Slice(items, func(i, j int) bool {
-				si, sj := scoreMap[items[i].ID], scoreMap[items[j].ID]
-				if si != sj {
-					return si > sj
-				}
-				if items[i].OnlinePopularity != items[j].OnlinePopularity {
-					return items[i].OnlinePopularity > items[j].OnlinePopularity
-				}
-				if items[i].UserRating != items[j].UserRating {
-					return items[i].UserRating > items[j].UserRating
-				}
-				ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
-				if ti != tj {
-					return ti < tj
-				}
-				return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
-			})
-		} else {
-			sort.Slice(items, func(i, j int) bool {
-				ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
-				if ti != tj {
-					return ti < tj
-				}
-				return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
-			})
+			return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
+		})
+	}
+}
+
+func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	sortMode := strings.ToLower(strings.TrimSpace(q.Get("sort")))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	snap, err := s.getWebCatalog()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	flt := parseTrackFilterParams(q)
+	tokens := parseWebTokens(query)
+
+	var ordered []int
+	switch sortMode {
+	case "recent":
+		ordered = snap.tracksByRecent
+	case "release":
+		ordered = snap.tracksByRelease
+	case "rating":
+		ordered = snap.tracksByRating
+	case "bpm":
+		ordered = snap.tracksByBPM
+	case "artist":
+		ordered = snap.tracksByArtistIdx
+	default:
+		ordered = snap.tracksByTitle
+	}
+
+	// Fast O(1) slice when browsing without query or filters
+	if len(tokens) == 0 && !flt.hasAny() {
+		total := len(ordered)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		page := make([]webTrackDTO, 0, end-start)
+		for _, idx := range ordered[start:end] {
+			page = append(page, snap.tracks[idx].dto)
 		}
+		writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+			"total":   total,
+			"offset":  start,
+			"limit":   limit,
+			"hasMore": end < total,
+			"fuzzy":   false,
+			"tracks":  page,
+		})
+		return
+	}
+
+	// Filter-only browse (already pre-sorted by ordered)
+	if len(tokens) == 0 {
+		var items []webTrackDTO
+		for _, idx := range ordered {
+			dto := snap.tracks[idx].dto
+			if flt.matchesTrack(dto) {
+				items = append(items, dto)
+			}
+		}
+		total := len(items)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		page := items[start:end]
+		if page == nil {
+			page = []webTrackDTO{}
+		}
+		writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+			"total":   total,
+			"offset":  start,
+			"limit":   limit,
+			"hasMore": end < total,
+			"fuzzy":   false,
+			"tracks":  page,
+		})
+		return
+	}
+
+	// Search query: Pass 1 (strict folded + trigram-narrowed), Pass 2 (fuzzy fallback on 0 hits)
+	fuzzy := false
+	var matchedIndices []int
+	cands, narrowed := snap.strictCandidateIndices(tokens)
+	if narrowed {
+		for _, idx := range cands {
+			it := snap.tracks[idx]
+			if flt.matchesTrack(it.dto) && matchesIndexedTrackStrict(it, scope, tokens) {
+				matchedIndices = append(matchedIndices, idx)
+			}
+		}
+	} else {
+		for _, idx := range ordered {
+			it := snap.tracks[idx]
+			if flt.matchesTrack(it.dto) && matchesIndexedTrackStrict(it, scope, tokens) {
+				matchedIndices = append(matchedIndices, idx)
+			}
+		}
+	}
+
+	if len(matchedIndices) == 0 && hasPositiveTextToken(tokens) {
+		fcands, fnarrowed := snap.fuzzyCandidateIndices(tokens)
+		if fnarrowed {
+			for _, idx := range fcands {
+				it := snap.tracks[idx]
+				if flt.matchesTrack(it.dto) {
+					if _, ok := matchesIndexedTrackFuzzy(it, scope, tokens); ok {
+						matchedIndices = append(matchedIndices, idx)
+					}
+				}
+			}
+		} else {
+			for _, idx := range ordered {
+				it := snap.tracks[idx]
+				if flt.matchesTrack(it.dto) {
+					if _, ok := matchesIndexedTrackFuzzy(it, scope, tokens); ok {
+						matchedIndices = append(matchedIndices, idx)
+					}
+				}
+			}
+		}
+		// Safeguard for rare 4-5 letter transpositions with 0 shared trigrams
+		if len(matchedIndices) == 0 && fnarrowed {
+			hasShortFuzzyTok := false
+			for _, tok := range tokens {
+				if !tok.exclude && (tok.field == "" || tok.field == "track" || tok.field == "artist" || tok.field == "album") &&
+					tok.compactRune >= 4 && tok.compactRune <= 5 {
+					hasShortFuzzyTok = true
+					break
+				}
+			}
+			if hasShortFuzzyTok {
+				for _, idx := range ordered {
+					it := snap.tracks[idx]
+					if flt.matchesTrack(it.dto) {
+						if _, ok := matchesIndexedTrackFuzzy(it, scope, tokens); ok {
+							matchedIndices = append(matchedIndices, idx)
+						}
+					}
+				}
+			}
+		}
+		if len(matchedIndices) > 0 {
+			fuzzy = true
+		}
+	}
+
+	relevanceSort := sortMode == "" || sortMode == "relevance"
+	var items []webTrackDTO
+	if relevanceSort {
+		type scoredIdx struct {
+			idx   int
+			score int
+		}
+		scored := make([]scoredIdx, len(matchedIndices))
+		for i, idx := range matchedIndices {
+			scored[i] = scoredIdx{
+				idx:   idx,
+				score: scoreIndexedTrackMatch(snap.tracks[idx], scope, tokens, fuzzy),
+			}
+		}
+		sort.Slice(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			a, b := snap.tracks[scored[i].idx], snap.tracks[scored[j].idx]
+			if a.dto.OnlinePopularity != b.dto.OnlinePopularity {
+				return a.dto.OnlinePopularity > b.dto.OnlinePopularity
+			}
+			if a.dto.UserRating != b.dto.UserRating {
+				return a.dto.UserRating > b.dto.UserRating
+			}
+			if a.titleLower != b.titleLower {
+				return a.titleLower < b.titleLower
+			}
+			return a.artistLower < b.artistLower
+		})
+		total := len(scored)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		page := make([]webTrackDTO, 0, end-start)
+		for _, sc := range scored[start:end] {
+			page = append(page, snap.tracks[sc.idx].dto)
+		}
+		writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+			"total":   total,
+			"offset":  start,
+			"limit":   limit,
+			"hasMore": end < total,
+			"fuzzy":   fuzzy,
+			"tracks":  page,
+		})
+		return
+	}
+
+	items = make([]webTrackDTO, len(matchedIndices))
+	for i, idx := range matchedIndices {
+		items[i] = snap.tracks[idx].dto
+	}
+	if narrowed || fuzzy {
+		sortWebTrackSlice(items, sortMode)
 	}
 
 	total := len(items)
@@ -341,6 +529,7 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 		"offset":  start,
 		"limit":   limit,
 		"hasMore": end < total,
+		"fuzzy":   fuzzy,
 		"tracks":  page,
 	})
 }
@@ -351,60 +540,91 @@ func (s *Server) handleWebTrackDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing track id"})
 		return
 	}
-	tr, err := s.store.FindTrackByID(id)
-	if err != nil || tr == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Track not found"})
-		return
+
+	var tr db.TrackRecord
+	var dto webTrackDTO
+	foundInSnap := false
+	if snap, err := s.getWebCatalog(); err == nil {
+		if idx, ok := snap.trackByID[id]; ok {
+			it := snap.tracks[idx]
+			tr = it.rec
+			dto = it.dto
+			foundInSnap = true
+		}
+	}
+	if !foundInSnap {
+		rec, err := s.store.FindTrackByID(id)
+		if err != nil || rec == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Track not found"})
+			return
+		}
+		tr = *rec
+		dto = toWebTrack(tr)
 	}
 
-	statsMap := s.loadTrackStatsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
-
-	dto := toWebTrack(*tr)
-	enrichTrackDTOWithEditorial(&dto, *tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-
 	var statsPtr *db.SharedTrackStats
-	if st, ok := lookupTrackStats(statsMap, *tr); ok {
-		cp := st
-		statsPtr = &cp
+	for _, key := range []string{tr.EffectiveID(), tr.TrackKey, tr.LegacyID} {
+		if key == "" {
+			continue
+		}
+		if st, err := s.store.GetTrackStats(key); err == nil && st != nil {
+			statsPtr = st
+			break
+		}
 	}
 
 	var analysisPtr *db.TrackAnalysis
-	if an, ok := analysisMap[tr.TrackKey]; ok {
+	if an, ok := s.store.GetTrackAnalysis(tr.TrackKey); ok {
 		cp := an
 		analysisPtr = &cp
 	}
 
-	var albEd *db.AlbumEditorial
 	albKey := strings.ToLower(strings.TrimSpace(tr.Album))
-	if eds, err := s.store.ListAlbumEditorial(); err == nil {
-		for _, ed := range eds {
-			if strings.ToLower(strings.TrimSpace(ed.AlbumKey)) == albKey {
-				cp := ed
-				albEd = &cp
-				break
-			}
+	albEd, _ := s.store.GetAlbumEditorial(albKey)
+
+	var artEd *db.ArtistEditorial
+	for _, key := range []string{
+		strings.ToLower(strings.TrimSpace(dto.AlbumArtist)),
+		strings.ToLower(strings.TrimSpace(dto.Artist)),
+		editorial.PrimaryArtistKey(dto.AlbumArtist),
+		editorial.PrimaryArtistKey(dto.Artist),
+	} {
+		if key == "" {
+			continue
+		}
+		if ed, err := s.store.GetArtistEditorial(key); err == nil && ed != nil {
+			artEd = ed
+			break
 		}
 	}
 
-	var artEd *db.ArtistEditorial
-	artKey := strings.ToLower(strings.TrimSpace(dto.AlbumArtist))
-	if eds, err := s.store.ListArtistEditorial(); err == nil {
-		for _, ed := range eds {
-			if strings.ToLower(strings.TrimSpace(ed.ArtistKey)) == artKey {
-				cp := ed
-				artEd = &cp
-				break
-			}
+	if !foundInSnap {
+		var statsMap map[string]db.SharedTrackStats
+		if statsPtr != nil {
+			statsMap = map[string]db.SharedTrackStats{statsPtr.TrackID: *statsPtr}
 		}
+		var analysisMap map[string]db.TrackAnalysis
+		if analysisPtr != nil {
+			analysisMap = map[string]db.TrackAnalysis{tr.TrackKey: *analysisPtr}
+		}
+		var albEdMap map[string]db.AlbumEditorial
+		var edGenresByAlb map[string][]string
+		if albEd != nil {
+			albEdMap = map[string]db.AlbumEditorial{albKey: *albEd}
+			edGenresByAlb = albumEditorialGenresFromMap(albEdMap)
+		}
+		var artEdMap map[string]db.ArtistEditorial
+		if artEd != nil {
+			artEdMap = map[string]db.ArtistEditorial{strings.ToLower(strings.TrimSpace(artEd.ArtistKey)): *artEd}
+		}
+		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
 	}
 
 	libName := tr.LibraryID
-	if lib, ok := s.cfg.LibraryByID(tr.LibraryID); ok && lib.Name != "" {
-		libName = lib.Name
+	if s.cfg != nil {
+		if lib, ok := s.cfg.LibraryByID(tr.LibraryID); ok && lib.Name != "" {
+			libName = lib.Name
+		}
 	}
 
 	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
@@ -420,7 +640,7 @@ func (s *Server) handleWebTrackDetail(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	query := strings.TrimSpace(q.Get("q"))
 	sortMode := strings.ToLower(strings.TrimSpace(q.Get("sort")))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	if offset < 0 {
@@ -434,282 +654,164 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 
-	minRating, _ := strconv.Atoi(q.Get("minRating"))
-	avoidMaxRating, _ := strconv.Atoi(q.Get("avoidMaxRating"))
-	exactRating, _ := strconv.Atoi(q.Get("exactRating"))
-	unratedOnly := parseBoolQuery(q.Get("unratedOnly"))
-	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
-	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
-	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
-	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
-	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
-	formatFilter := strings.ToLower(strings.TrimSpace(q.Get("format")))
-	durationMin := parseDurationFilter(q.Get("durationMin"))
-	durationMax := parseDurationFilter(q.Get("durationMax"))
-
-	tracks, err := s.store.LoadAllTracks()
+	snap, err := s.getWebCatalog()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 
-	albRatingMap := s.loadAlbumRatingsMap()
-	statsMap := s.loadTrackStatsMap()
-	trackRatingMap := s.loadTrackRatingsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
+	flt := parseTrackFilterParams(q)
+	tokens := parseWebTokens(query)
 
-	byKey := make(map[string]*webAlbumDTO)
-	artistCounts := make(map[string]map[string]int)
-	albGenreSet := make(map[string]map[string]bool)
-	albTagSet := make(map[string]map[string]bool)
-	albNatSet := make(map[string]map[string]bool)
-	albAudSet := make(map[string]map[string]bool)
-	albFormatMatch := make(map[string]bool)
-	albDurationMatch := make(map[string]bool)
-	albExactRatingMatch := make(map[string]bool)
-	albMaxTrackRating := make(map[string]int)
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-		key := dto.AlbumKey
-		alb, ok := byKey[key]
-		if !ok {
-			alb = &webAlbumDTO{
-				AlbumKey:          key,
-				Title:             dto.Album,
-				Artist:            dto.AlbumArtist,
-				Year:              dto.Year,
-				ArtworkHash:       dto.ArtworkHash,
-				LatestArrivalUnix: dto.ArrivalUnix,
-				UserRating:        albRatingMap[key],
-			}
-			byKey[key] = alb
-			artistCounts[key] = make(map[string]int)
-			albGenreSet[key] = make(map[string]bool)
-			albTagSet[key] = make(map[string]bool)
-			albNatSet[key] = make(map[string]bool)
-			albAudSet[key] = make(map[string]bool)
-		}
-		alb.TrackCount++
-		alb.TotalDuration += dto.Duration
-		if alb.ArtworkHash == nil && dto.ArtworkHash != nil {
-			alb.ArtworkHash = dto.ArtworkHash
-		}
-		if alb.Year == nil && dto.Year != nil {
-			alb.Year = dto.Year
-		}
-		if dto.ArrivalUnix > alb.LatestArrivalUnix {
-			alb.LatestArrivalUnix = dto.ArrivalUnix
-		}
-		artistCounts[key][dto.Artist]++
-		if dto.Genre != nil && strings.TrimSpace(*dto.Genre) != "" {
-			albGenreSet[key][strings.TrimSpace(*dto.Genre)] = true
-		}
-		if r := lookupTrackRating(trackRatingMap, tr); r > albMaxTrackRating[key] {
-			albMaxTrackRating[key] = r
-		}
-		if exactRating > 0 && dto.UserRating == exactRating {
-			albExactRatingMatch[key] = true
-		}
-		if dto.ArtistNationality != "" {
-			albNatSet[key][dto.ArtistNationality] = true
-		}
-		for _, a := range dto.Audience {
-			if a != "" {
-				albAudSet[key][a] = true
-			}
-		}
-		if formatFilter != "" && matchesAnyCSV(formatFilter, func(f string) bool { return trackMatchesFormat(dto, f) }) {
-			albFormatMatch[key] = true
-		}
-		if durationMin > 0 || durationMax > 0 {
-			okDur := dto.Duration > 0
-			if durationMin > 0 && dto.Duration < durationMin {
-				okDur = false
-			}
-			if durationMax > 0 && dto.Duration > durationMax {
-				okDur = false
-			}
-			if okDur {
-				albDurationMatch[key] = true
-			}
-		}
-		if an, ok := analysisMap[tr.TrackKey]; ok {
-			if an.Genre != "" {
-				albGenreSet[key][an.Genre] = true
-			}
-			for _, t := range an.Tags {
-				albTagSet[key][t] = true
-			}
-		}
-		if dto.Year != nil && *dto.Year >= 1950 {
-			albTagSet[key][fmt.Sprintf("%ds", (*dto.Year/10)*10)] = true
-		}
+	var ordered []int
+	switch sortMode {
+	case "title":
+		ordered = snap.albumsByTitle
+	case "release":
+		ordered = snap.albumsByRelease
+	case "rating":
+		ordered = snap.albumsByRating
+	default:
+		ordered = snap.albumsByRecent
 	}
 
-	// Merge editorial release dates (YYYY-MM-DD) & genres for exact release sorting & filtering
-	edReleaseByAlb := make(map[string]string)
-	for k, ed := range albEdMap {
-		if ed.ReleaseDate != nil && strings.TrimSpace(*ed.ReleaseDate) != "" {
-			edReleaseByAlb[k] = strings.TrimSpace(*ed.ReleaseDate)
-		}
-		if gset, ok := albGenreSet[k]; ok {
-			for _, g := range ed.Genres {
-				if strings.TrimSpace(g) != "" {
-					gset[strings.TrimSpace(g)] = true
-				}
+	albumMatchesNonText := func(alb indexedWebAlbum) bool {
+		if flt.exactRating > 0 {
+			inMask := flt.exactRating <= 5 && (alb.trackRatingMask&(1<<uint(flt.exactRating))) != 0
+			if alb.dto.UserRating != flt.exactRating && !inMask {
+				return false
 			}
+		} else if !ratingMatchesFilter(alb.effRating, flt.minRating, flt.avoidMaxRating, 0, flt.unratedOnly) {
+			return false
 		}
-	}
-
-	var albums []webAlbumDTO
-	for key, alb := range byKey {
-		// Majority artist or Various Artists
-		bestArtist := alb.Artist
-		bestCnt := 0
-		for name, cnt := range artistCounts[key] {
-			if cnt > bestCnt {
-				bestCnt = cnt
-				bestArtist = name
-			}
-		}
-		if bestCnt*2 < alb.TrackCount {
-			alb.Artist = "Various Artists"
-		} else if bestArtist != "" {
-			alb.Artist = bestArtist
-		}
-		if rd, ok := edReleaseByAlb[key]; ok {
-			alb.ReleaseDate = rd
-			if alb.Year == nil && len(rd) >= 4 {
-				if y, err := strconv.Atoi(rd[:4]); err == nil && y > 1900 {
-					alb.Year = &y
-				}
-			}
-		} else if alb.Year != nil && *alb.Year > 0 {
-			alb.ReleaseDate = fmt.Sprintf("%04d-00-00", *alb.Year)
-		}
-		for g := range albGenreSet[key] {
-			alb.Genres = append(alb.Genres, g)
-		}
-		sort.Strings(alb.Genres)
-		for t := range albTagSet[key] {
-			alb.Tags = append(alb.Tags, t)
-		}
-		sort.Strings(alb.Tags)
-
-		// Effective star check: album rating OR highest rated track in album when filtering by rating
-		effRating := alb.UserRating
-		if effRating == 0 {
-			effRating = albMaxTrackRating[key]
-		}
-		if exactRating > 0 {
-			if alb.UserRating != exactRating && !albExactRatingMatch[key] {
-				continue
-			}
-		} else if !ratingMatchesFilter(effRating, minRating, avoidMaxRating, 0, unratedOnly) {
-			continue
-		}
-		if genreFilter != "" && !matchesAnyCSV(genreFilter, func(want string) bool {
-			for _, g := range alb.Genres {
-				if strings.Contains(strings.ToLower(g), want) {
+		if flt.genreFilter != "" && !matchesAnyCSV(flt.genreFilter, func(want string) bool {
+			for _, g := range alb.genresLower {
+				if strings.Contains(g, want) {
 					return true
 				}
 			}
 			return false
 		}) {
-			continue
+			return false
 		}
-		if tagFilter != "" && !matchesAnyCSV(tagFilter, func(want string) bool {
-			for _, t := range alb.Tags {
-				if strings.Contains(strings.ToLower(t), want) {
+		if flt.tagFilter != "" && !matchesAnyCSV(flt.tagFilter, func(want string) bool {
+			for _, t := range alb.tagsLower {
+				if strings.Contains(t, want) {
 					return true
 				}
 			}
-			for _, g := range alb.Genres {
-				if strings.Contains(strings.ToLower(g), want) {
+			for _, g := range alb.genresLower {
+				if strings.Contains(g, want) {
 					return true
 				}
 			}
 			return false
 		}) {
-			continue
+			return false
 		}
-		if eraFilter != "" && !yearMatchesEraCSV(alb.Year, alb.ReleaseDate, eraFilter) {
-			continue
+		if flt.eraFilter != "" && !yearMatchesEraCSV(alb.dto.Year, alb.dto.ReleaseDate, flt.eraFilter) {
+			return false
 		}
-		if nationalityFilter != "" {
-			if !matchesAnyCSV(nationalityFilter, func(want string) bool {
-				if len(albNatSet[key]) == 0 {
+		if flt.nationalityFilter != "" {
+			if !matchesAnyCSV(flt.nationalityFilter, func(want string) bool {
+				if len(alb.nats) == 0 {
 					return trackMatchesNationality("", want)
 				}
-				for n := range albNatSet[key] {
+				for _, n := range alb.nats {
 					if trackMatchesNationality(n, want) {
 						return true
 					}
 				}
 				return false
 			}) {
-				continue
+				return false
 			}
 		}
-		if audienceFilter != "" {
-			var audSlice []string
-			for a := range albAudSet[key] {
-				audSlice = append(audSlice, a)
-			}
-			if !matchesAnyCSV(audienceFilter, func(want string) bool {
-				return trackMatchesAudience(audSlice, want)
+		if flt.audienceFilter != "" {
+			if !matchesAnyCSV(flt.audienceFilter, func(want string) bool {
+				return trackMatchesAudience(alb.auds, want)
 			}) {
-				continue
+				return false
 			}
 		}
-		if formatFilter != "" && !albFormatMatch[key] {
-			continue
+		if flt.formatFilter != "" && !matchesAnyCSV(flt.formatFilter, func(want string) bool {
+			switch want {
+			case "hires", "hi-res":
+				return alb.hasHiRes
+			case "lossless":
+				return alb.hasLossless
+			case "lossy":
+				return alb.hasLossy
+			default:
+				return alb.formats[want]
+			}
+		}) {
+			return false
 		}
-		if (durationMin > 0 || durationMax > 0) && !albDurationMatch[key] {
-			continue
+		if flt.durationMin > 0 || flt.durationMax > 0 {
+			okDur := false
+			for _, dur := range alb.trackDurations {
+				if flt.durationMin > 0 && dur < flt.durationMin {
+					continue
+				}
+				if flt.durationMax > 0 && dur > flt.durationMax {
+					continue
+				}
+				okDur = true
+				break
+			}
+			if !okDur {
+				return false
+			}
 		}
-
-		if query != "" && !strings.Contains(strings.ToLower(alb.Title), query) && !strings.Contains(strings.ToLower(alb.Artist), query) {
-			continue
-		}
-		albums = append(albums, *alb)
+		return true
 	}
 
-	switch sortMode {
-	case "title":
-		sort.Slice(albums, func(i, j int) bool {
-			return strings.ToLower(albums[i].Title) < strings.ToLower(albums[j].Title)
+	if len(tokens) == 0 && !flt.hasAny() {
+		total := len(ordered)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		page := make([]webAlbumDTO, 0, end-start)
+		for _, idx := range ordered[start:end] {
+			page = append(page, snap.albums[idx].dto)
+		}
+		writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+			"total":   total,
+			"offset":  start,
+			"limit":   limit,
+			"hasMore": end < total,
+			"fuzzy":   false,
+			"albums":  page,
 		})
-	case "release":
-		// Strictly sort by Release Year descending first so Release Year group headers are 100% contiguous!
-		sort.Slice(albums, func(i, j int) bool {
-			yi, yj := albumReleaseYear(albums[i]), albumReleaseYear(albums[j])
-			if yi != yj {
-				return yi > yj
+		return
+	}
+
+	var albums []webAlbumDTO
+	for _, idx := range ordered {
+		alb := snap.albums[idx]
+		if !albumMatchesNonText(alb) {
+			continue
+		}
+		if len(tokens) > 0 && !matchesAlbumTokens(alb, tokens, false) {
+			continue
+		}
+		albums = append(albums, alb.dto)
+	}
+
+	fuzzy := false
+	if len(albums) == 0 && hasPositiveTextToken(tokens) {
+		for _, idx := range ordered {
+			alb := snap.albums[idx]
+			if !albumMatchesNonText(alb) {
+				continue
 			}
-			if albums[i].ReleaseDate != albums[j].ReleaseDate {
-				return albums[i].ReleaseDate > albums[j].ReleaseDate
+			if matchesAlbumTokens(alb, tokens, true) {
+				albums = append(albums, alb.dto)
 			}
-			return strings.ToLower(albums[i].Title) < strings.ToLower(albums[j].Title)
-		})
-	case "rating":
-		sort.Slice(albums, func(i, j int) bool {
-			if albums[i].UserRating != albums[j].UserRating {
-				return albums[i].UserRating > albums[j].UserRating
-			}
-			return strings.ToLower(albums[i].Title) < strings.ToLower(albums[j].Title)
-		})
-	default:
-		sort.Slice(albums, func(i, j int) bool {
-			if albums[i].LatestArrivalUnix != albums[j].LatestArrivalUnix {
-				return albums[i].LatestArrivalUnix > albums[j].LatestArrivalUnix
-			}
-			return strings.ToLower(albums[i].Title) < strings.ToLower(albums[j].Title)
-		})
+		}
+		if len(albums) > 0 {
+			fuzzy = true
+		}
 	}
 
 	total := len(albums)
@@ -724,6 +826,7 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 		"offset":  start,
 		"limit":   limit,
 		"hasMore": end < total,
+		"fuzzy":   fuzzy,
 		"albums":  page,
 	})
 }
@@ -734,80 +837,42 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing album key"})
 		return
 	}
-	tracks, err := s.store.LoadAllTracks()
+
+	snap, err := s.getWebCatalog()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	statsMap := s.loadTrackStatsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
-	albRatingMap := s.loadAlbumRatingsMap()
 
-	var matched []webTrackDTO
+	idxList := snap.tracksByAlbum[key]
+	matched := make([]webTrackDTO, 0, len(idxList))
 	var albSummary *webAlbumDTO
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		if dto.AlbumKey == key {
-			enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-			matched = append(matched, dto)
-			if albSummary == nil {
-				albSummary = &webAlbumDTO{
-					AlbumKey:          key,
-					Title:             dto.Album,
-					Artist:            dto.AlbumArtist,
-					Year:              dto.Year,
-					ArtworkHash:       dto.ArtworkHash,
-					LatestArrivalUnix: dto.ArrivalUnix,
-					UserRating:        albRatingMap[key],
-				}
+	albRating := snap.albumRatings[key]
+	for _, idx := range idxList {
+		dto := snap.tracks[idx].dto
+		matched = append(matched, dto)
+		if albSummary == nil {
+			albSummary = &webAlbumDTO{
+				AlbumKey:          key,
+				Title:             dto.Album,
+				Artist:            dto.AlbumArtist,
+				Year:              dto.Year,
+				ArtworkHash:       dto.ArtworkHash,
+				LatestArrivalUnix: dto.ArrivalUnix,
+				UserRating:        albRating,
 			}
-			albSummary.TrackCount++
-			albSummary.TotalDuration += dto.Duration
-			if albSummary.ArtworkHash == nil && dto.ArtworkHash != nil {
-				albSummary.ArtworkHash = dto.ArtworkHash
-			}
-			if albSummary.Year == nil && dto.Year != nil {
-				albSummary.Year = dto.Year
-			}
+		}
+		albSummary.TrackCount++
+		albSummary.TotalDuration += dto.Duration
+		if albSummary.ArtworkHash == nil && dto.ArtworkHash != nil {
+			albSummary.ArtworkHash = dto.ArtworkHash
+		}
+		if albSummary.Year == nil && dto.Year != nil {
+			albSummary.Year = dto.Year
 		}
 	}
-	sort.Slice(matched, func(i, j int) bool {
-		di, dj := 1, 1
-		if matched[i].DiscNumber != nil {
-			di = *matched[i].DiscNumber
-		}
-		if matched[j].DiscNumber != nil {
-			dj = *matched[j].DiscNumber
-		}
-		if di != dj {
-			return di < dj
-		}
-		ti, tj := 999, 999
-		if matched[i].TrackNumber != nil {
-			ti = *matched[i].TrackNumber
-		}
-		if matched[j].TrackNumber != nil {
-			tj = *matched[j].TrackNumber
-		}
-		if ti != tj {
-			return ti < tj
-		}
-		return strings.ToLower(matched[i].Title) < strings.ToLower(matched[j].Title)
-	})
 
-	var editorial *db.AlbumEditorial
-	if eds, err := s.store.ListAlbumEditorial(); err == nil {
-		for _, ed := range eds {
-			if strings.ToLower(ed.AlbumKey) == key {
-				copyEd := ed
-				editorial = &copyEd
-				break
-			}
-		}
-	}
+	editorial, _ := s.store.GetAlbumEditorial(key)
 	if editorial == nil && s.editorial != nil && len(matched) > 0 {
 		editorial = s.editorial.EnsureAlbum(r.Context(), key, matched[0].AlbumArtist, matched[0].Album)
 	}
@@ -815,7 +880,7 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
 		"albumKey":   key,
 		"album":      albSummary,
-		"userRating": albRatingMap[key],
+		"userRating": albRating,
 		"tracks":     matched,
 		"editorial":  editorial,
 	})
@@ -823,7 +888,7 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	query := strings.TrimSpace(q.Get("q"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	if offset < 0 {
 		offset = 0
@@ -836,48 +901,69 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 
-	minRating, _ := strconv.Atoi(q.Get("minRating"))
-	avoidMaxRating, _ := strconv.Atoi(q.Get("avoidMaxRating"))
-	exactRating, _ := strconv.Atoi(q.Get("exactRating"))
-	unratedOnly := parseBoolQuery(q.Get("unratedOnly"))
-	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
-	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
-	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
-	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
-	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
-	formatFilter := strings.ToLower(strings.TrimSpace(q.Get("format")))
-	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
-	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
-	durationMin := parseDurationFilter(q.Get("durationMin"))
-	durationMax := parseDurationFilter(q.Get("durationMax"))
-	hasTrackFilter := minRating > 0 || avoidMaxRating > 0 || exactRating > 0 || unratedOnly ||
-		genreFilter != "" || tagFilter != "" || eraFilter != "" ||
-		nationalityFilter != "" || audienceFilter != "" || formatFilter != "" ||
-		bpmMin > 0 || bpmMax > 0 || durationMin > 0 || durationMax > 0
-
-	tracks, err := s.store.LoadAllTracks()
+	snap, err := s.getWebCatalog()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 
-	artEdMap := s.loadArtistEditorialMap()
-	artImgMap := make(map[string]string, len(artEdMap))
-	for k, ed := range artEdMap {
-		if ed.ImageURL != nil && strings.TrimSpace(*ed.ImageURL) != "" {
-			artImgMap[k] = strings.TrimSpace(*ed.ImageURL)
-		}
-	}
+	flt := parseTrackFilterParams(q)
+	tokens := parseWebTokens(query)
+	hasTrackFilter := flt.hasAny()
 
-	var statsMap map[string]db.SharedTrackStats
-	var analysisMap map[string]db.TrackAnalysis
-	var albEdMap map[string]db.AlbumEditorial
-	var edGenresByAlb map[string][]string
-	if hasTrackFilter {
-		statsMap = s.loadTrackStatsMap()
-		analysisMap, _ = s.store.ListTrackAnalysisMap()
-		albEdMap = s.loadAlbumEditorialMap()
-		edGenresByAlb = albumEditorialGenresFromMap(albEdMap)
+	if !hasTrackFilter {
+		if len(tokens) == 0 {
+			total := len(snap.artists)
+			start := min(offset, total)
+			end := min(start+limit, total)
+			page := make([]webArtistDTO, 0, end-start)
+			for _, art := range snap.artists[start:end] {
+				page = append(page, art.dto)
+			}
+			writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+				"total":   total,
+				"offset":  start,
+				"limit":   limit,
+				"hasMore": end < total,
+				"fuzzy":   false,
+				"artists": page,
+			})
+			return
+		}
+
+		var out []webArtistDTO
+		for _, art := range snap.artists {
+			if matchesArtistTokens(art.nameFold, art.nameNorm, art.nameCompact, art.nameWords, tokens, false) {
+				out = append(out, art.dto)
+			}
+		}
+		fuzzy := false
+		if len(out) == 0 && hasPositiveTextToken(tokens) {
+			for _, art := range snap.artists {
+				if matchesArtistTokens(art.nameFold, art.nameNorm, art.nameCompact, art.nameWords, tokens, true) {
+					out = append(out, art.dto)
+				}
+			}
+			if len(out) > 0 {
+				fuzzy = true
+			}
+		}
+		total := len(out)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		page := out[start:end]
+		if page == nil {
+			page = []webArtistDTO{}
+		}
+		writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
+			"total":   total,
+			"offset":  start,
+			"limit":   limit,
+			"hasMore": end < total,
+			"fuzzy":   fuzzy,
+			"artists": page,
+		})
+		return
 	}
 
 	type acc struct {
@@ -885,43 +971,10 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		albums map[string]struct{}
 	}
 	byKey := make(map[string]*acc)
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		if hasTrackFilter {
-			enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-			if !ratingMatchesFilter(dto.UserRating, minRating, avoidMaxRating, exactRating, unratedOnly) {
-				continue
-			}
-			if genreFilter != "" && !matchesAnyCSV(genreFilter, func(g string) bool { return trackMatchesGenre(dto, g) }) {
-				continue
-			}
-			if tagFilter != "" && !matchesAnyCSV(tagFilter, func(t string) bool { return trackMatchesTag(dto, t) }) {
-				continue
-			}
-			if eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", eraFilter) {
-				continue
-			}
-			if nationalityFilter != "" && !matchesAnyCSV(nationalityFilter, func(n string) bool { return trackMatchesNationality(dto.ArtistNationality, n) }) {
-				continue
-			}
-			if audienceFilter != "" && !matchesAnyCSV(audienceFilter, func(a string) bool { return trackMatchesAudience(dto.Audience, a) }) {
-				continue
-			}
-			if formatFilter != "" && !matchesAnyCSV(formatFilter, func(f string) bool { return trackMatchesFormat(dto, f) }) {
-				continue
-			}
-			if bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < bpmMin) {
-				continue
-			}
-			if bpmMax > 0 && (dto.BPM <= 0 || dto.BPM > bpmMax) {
-				continue
-			}
-			if durationMin > 0 && (dto.Duration <= 0 || dto.Duration < durationMin) {
-				continue
-			}
-			if durationMax > 0 && (dto.Duration <= 0 || dto.Duration > durationMax) {
-				continue
-			}
+	for _, it := range snap.tracks {
+		dto := it.dto
+		if !flt.matchesTrack(dto) {
+			continue
 		}
 		name := dto.AlbumArtist
 		if name == "" {
@@ -931,7 +984,7 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		a, ok := byKey[key]
 		if !ok {
 			var imgPtr *string
-			if u, ok := artImgMap[key]; ok {
+			if u, ok := snap.artistImgMap[key]; ok {
 				cp := u
 				imgPtr = &cp
 			}
@@ -948,17 +1001,56 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var out []webArtistDTO
+	type candArtist struct {
+		dto         webArtistDTO
+		nameFold    string
+		nameNorm    string
+		nameCompact string
+		nameWords   []string
+		nameLower   string
+	}
+	all := make([]candArtist, 0, len(byKey))
 	for _, a := range byKey {
 		a.dto.AlbumCount = len(a.albums)
-		if query != "" && !strings.Contains(strings.ToLower(a.dto.Name), query) {
-			continue
-		}
-		out = append(out, a.dto)
+		nFold := webFoldText(a.dto.Name)
+		nNorm := webNormWords(nFold)
+		all = append(all, candArtist{
+			dto:         a.dto,
+			nameFold:    nFold,
+			nameNorm:    nNorm,
+			nameCompact: webCompactAlnum(nFold),
+			nameWords:   strings.Fields(nNorm),
+			nameLower:   strings.ToLower(a.dto.Name),
+		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].nameLower < all[j].nameLower
 	})
+
+	var out []webArtistDTO
+	fuzzy := false
+	if len(tokens) == 0 {
+		out = make([]webArtistDTO, len(all))
+		for i, c := range all {
+			out[i] = c.dto
+		}
+	} else {
+		for _, c := range all {
+			if matchesArtistTokens(c.nameFold, c.nameNorm, c.nameCompact, c.nameWords, tokens, false) {
+				out = append(out, c.dto)
+			}
+		}
+		if len(out) == 0 && hasPositiveTextToken(tokens) {
+			for _, c := range all {
+				if matchesArtistTokens(c.nameFold, c.nameNorm, c.nameCompact, c.nameWords, tokens, true) {
+					out = append(out, c.dto)
+				}
+			}
+			if len(out) > 0 {
+				fuzzy = true
+			}
+		}
+	}
 
 	total := len(out)
 	start := min(offset, total)
@@ -972,6 +1064,7 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		"offset":  start,
 		"limit":   limit,
 		"hasMore": end < total,
+		"fuzzy":   fuzzy,
 		"artists": page,
 	})
 }
@@ -984,24 +1077,11 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	displayHint := strings.TrimSpace(r.URL.Query().Get("name"))
-	tracks, err := s.store.LoadAllTracks()
+
+	snap, err := s.getWebCatalog()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
-	}
-
-	statsMap := s.loadTrackStatsMap()
-	albRatingMap := s.loadAlbumRatingsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
-
-	edReleaseByAlb := make(map[string]string)
-	for k, ed := range albEdMap {
-		if ed.ReleaseDate != nil && strings.TrimSpace(*ed.ReleaseDate) != "" {
-			edReleaseByAlb[k] = strings.TrimSpace(*ed.ReleaseDate)
-		}
 	}
 
 	ownAlbumsByKey := make(map[string]*webAlbumDTO)
@@ -1016,15 +1096,14 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 	var canonicalName string
 	var heroArtHash *string
 
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
+	for _, idx := range snap.tracksByArtist[key] {
+		it := snap.tracks[idx]
+		dto := it.dto
 		ownMatch := artistFieldMatchesKey(dto.AlbumArtist, key)
 		trackMatch := !ownMatch && artistFieldMatchesKey(dto.Artist, key)
 		if !ownMatch && !trackMatch {
 			continue
 		}
-
-		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
 
 		if canonicalName == "" {
 			if strings.EqualFold(strings.TrimSpace(dto.AlbumArtist), key) {
@@ -1038,7 +1117,7 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 		}
 
 		totalDuration += dto.Duration
-		totalBytes += tr.FileSize
+		totalBytes += it.rec.FileSize
 		matched = append(matched, dto)
 
 		if dto.Genre != nil && strings.TrimSpace(*dto.Genre) != "" {
@@ -1060,7 +1139,7 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 					Year:              dto.Year,
 					ArtworkHash:       dto.ArtworkHash,
 					LatestArrivalUnix: dto.ArrivalUnix,
-					UserRating:        albRatingMap[dto.AlbumKey],
+					UserRating:        snap.albumRatings[dto.AlbumKey],
 				}
 				ownAlbumsByKey[dto.AlbumKey] = alb
 				albGenreSet[dto.AlbumKey] = make(map[string]bool)
@@ -1094,7 +1173,7 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 
 	albums := make([]webAlbumDTO, 0, len(ownAlbumsByKey))
 	for ak, alb := range ownAlbumsByKey {
-		if rd, ok := edReleaseByAlb[ak]; ok {
+		if rd, ok := snap.edReleaseByAlb[ak]; ok {
 			alb.ReleaseDate = rd
 			if alb.Year == nil && len(rd) >= 4 {
 				if y, err := strconv.Atoi(rd[:4]); err == nil && y > 1900 {
@@ -1207,14 +1286,10 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 		genres = append(genres, item.name)
 	}
 
-	var artistEditorial *db.ArtistEditorial
-	if eds, err := s.store.ListArtistEditorial(); err == nil {
-		for _, ed := range eds {
-			if strings.ToLower(strings.TrimSpace(ed.ArtistKey)) == key {
-				cp := ed
-				artistEditorial = &cp
-				break
-			}
+	artistEditorial, _ := s.store.GetArtistEditorial(key)
+	if artistEditorial == nil && canonicalName != "" {
+		if pk := editorial.PrimaryArtistKey(canonicalName); pk != "" && pk != key {
+			artistEditorial, _ = s.store.GetArtistEditorial(pk)
 		}
 	}
 	if artistEditorial == nil && s.editorial != nil && canonicalName != "" {
@@ -1824,6 +1899,9 @@ func (s *Server) handleWebRate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		if snap := s.webCatalog.Load(); snap != nil && len(snap.tracks) >= syncRebuildTrackThreshold {
+			s.ForceCatalogRefresh()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trackId": st.TrackID, "rating": req.Rating})
 		return
 	}
@@ -1833,6 +1911,9 @@ func (s *Server) handleWebRate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		if snap := s.webCatalog.Load(); snap != nil && len(snap.tracks) >= syncRebuildTrackThreshold {
+			s.ForceCatalogRefresh()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "albumKey": ar.AlbumKey, "rating": ar.Rating})
 		return
 	}
@@ -1840,107 +1921,12 @@ func (s *Server) handleWebRate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWebFacets(w http.ResponseWriter, r *http.Request) {
-	tracks, _ := s.store.LoadAllTracks()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	statsMap := s.loadTrackStatsMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenres := albumEditorialGenresFromMap(albEdMap)
-
-	genreCnt := make(map[string]int)
-	genreDisp := make(map[string]string)
-	tagCnt := make(map[string]int)
-	tagDisp := make(map[string]string)
-	natCnt := make(map[string]int)
-	natDisp := make(map[string]string)
-	audCnt := make(map[string]int)
-	audDisp := make(map[string]string)
-	fmtCnt := make(map[string]int)
-	fmtDisp := make(map[string]string)
-	ratedTracks := 0
-
-	addFacet := func(cnt map[string]int, disp map[string]string, val string) {
-		val = strings.TrimSpace(val)
-		if val == "" || strings.EqualFold(val, "unknown") {
-			return
-		}
-		k := strings.ToLower(val)
-		cnt[k]++
-		if disp[k] == "" {
-			disp[k] = val
-		}
+	snap, err := s.getWebCatalog()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
 	}
-
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenres, albEdMap, artEdMap)
-		if tr.Genre != nil {
-			addFacet(genreCnt, genreDisp, *tr.Genre)
-		}
-		albKey := strings.ToLower(strings.TrimSpace(tr.Album))
-		for _, g := range edGenres[albKey] {
-			addFacet(genreCnt, genreDisp, g)
-		}
-		if tr.Year != nil && *tr.Year >= 1950 {
-			addFacet(tagCnt, tagDisp, fmt.Sprintf("%ds", (*tr.Year/10)*10))
-		}
-		if an, ok := analysisMap[tr.TrackKey]; ok {
-			if an.Genre != "" {
-				addFacet(genreCnt, genreDisp, an.Genre)
-			}
-			for _, t := range an.Tags {
-				addFacet(tagCnt, tagDisp, t)
-			}
-		}
-		if dto.ArtistNationality != "" {
-			addFacet(natCnt, natDisp, dto.ArtistNationality)
-		}
-		for _, a := range dto.Audience {
-			addFacet(audCnt, audDisp, a)
-		}
-		if dto.Format != "" {
-			addFacet(fmtCnt, fmtDisp, strings.ToUpper(dto.Format))
-		}
-		if dto.UserRating > 0 {
-			ratedTracks++
-		}
-	}
-
-	topKeys := func(cnt map[string]int, disp map[string]string, limit int) []string {
-		type kv struct {
-			name string
-			n    int
-		}
-		var arr []kv
-		for k, n := range cnt {
-			arr = append(arr, kv{name: disp[k], n: n})
-		}
-		sort.Slice(arr, func(i, j int) bool {
-			if arr[i].n != arr[j].n {
-				return arr[i].n > arr[j].n
-			}
-			return arr[i].name < arr[j].name
-		})
-		if len(arr) > limit {
-			arr = arr[:limit]
-		}
-		out := make([]string, 0, len(arr))
-		for _, item := range arr {
-			out = append(out, item.name)
-		}
-		return out
-	}
-
-	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
-		"genres":        topKeys(genreCnt, genreDisp, 40),
-		"tags":          topKeys(tagCnt, tagDisp, 36),
-		"nationalities": topKeys(natCnt, natDisp, 48),
-		"audiences":     topKeys(audCnt, audDisp, 32),
-		"formats":       topKeys(fmtCnt, fmtDisp, 24),
-		"ratedTracks":   ratedTracks,
-		"analyzedCount": len(analysisMap),
-		"totalTracks":   len(tracks),
-	})
+	writeMaybeGzipJSON(w, r, http.StatusOK, snap.facets)
 }
 
 func (s *Server) loadTrackRatingsMap() map[string]int {
@@ -2316,75 +2302,34 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 		count = 150
 	}
 	query := strings.TrimSpace(q.Get("q"))
-	minRating, _ := strconv.Atoi(q.Get("minRating"))
-	avoidMaxRating, _ := strconv.Atoi(q.Get("avoidMaxRating"))
-	exactRating, _ := strconv.Atoi(q.Get("exactRating"))
-	unratedOnly := parseBoolQuery(q.Get("unratedOnly"))
-	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
-	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
-	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
-	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
-	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
-	formatFilter := strings.ToLower(strings.TrimSpace(q.Get("format")))
-	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
-	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
-	durationMin := parseDurationFilter(q.Get("durationMin"))
-	durationMax := parseDurationFilter(q.Get("durationMax"))
+	flt := parseTrackFilterParams(q)
 
-	tracks, err := s.store.LoadAllTracks()
+	snap, err := s.getWebCatalog()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 
-	statsMap := s.loadTrackStatsMap()
-	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	albEdMap := s.loadAlbumEditorialMap()
-	artEdMap := s.loadArtistEditorialMap()
-	edGenresByAlb := albumEditorialGenresFromMap(albEdMap)
-	tokens := parseSimpleTokens(query)
-
+	tokens := parseWebTokens(query)
 	var pool []webTrackDTO
-	for _, tr := range tracks {
-		dto := toWebTrack(tr)
-		enrichTrackDTOWithEditorial(&dto, tr, statsMap, analysisMap, edGenresByAlb, albEdMap, artEdMap)
-		if !ratingMatchesFilter(dto.UserRating, minRating, avoidMaxRating, exactRating, unratedOnly) {
+	for _, it := range snap.tracks {
+		if !flt.matchesTrack(it.dto) {
 			continue
 		}
-		if genreFilter != "" && !matchesAnyCSV(genreFilter, func(g string) bool { return trackMatchesGenre(dto, g) }) {
+		if len(tokens) > 0 && !matchesIndexedTrackStrict(it, "", tokens) {
 			continue
 		}
-		if tagFilter != "" && !matchesAnyCSV(tagFilter, func(t string) bool { return trackMatchesTag(dto, t) }) {
-			continue
+		pool = append(pool, it.dto)
+	}
+	if len(pool) == 0 && hasPositiveTextToken(tokens) {
+		for _, it := range snap.tracks {
+			if !flt.matchesTrack(it.dto) {
+				continue
+			}
+			if _, ok := matchesIndexedTrackFuzzy(it, "", tokens); ok {
+				pool = append(pool, it.dto)
+			}
 		}
-		if eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", eraFilter) {
-			continue
-		}
-		if nationalityFilter != "" && !matchesAnyCSV(nationalityFilter, func(n string) bool { return trackMatchesNationality(dto.ArtistNationality, n) }) {
-			continue
-		}
-		if audienceFilter != "" && !matchesAnyCSV(audienceFilter, func(a string) bool { return trackMatchesAudience(dto.Audience, a) }) {
-			continue
-		}
-		if formatFilter != "" && !matchesAnyCSV(formatFilter, func(f string) bool { return trackMatchesFormat(dto, f) }) {
-			continue
-		}
-		if bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < bpmMin) {
-			continue
-		}
-		if bpmMax > 0 && (dto.BPM <= 0 || dto.BPM > bpmMax) {
-			continue
-		}
-		if durationMin > 0 && (dto.Duration <= 0 || dto.Duration < durationMin) {
-			continue
-		}
-		if durationMax > 0 && (dto.Duration <= 0 || dto.Duration > durationMax) {
-			continue
-		}
-		if len(tokens) > 0 && !matchesWebTokens(dto, "", tokens) {
-			continue
-		}
-		pool = append(pool, dto)
 	}
 
 	rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))

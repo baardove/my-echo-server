@@ -413,3 +413,47 @@ func TestPartyAutoExtendMatchesPlayedVibeAndRespectsSettings(t *testing.T) {
 		t.Fatalf("expected playback to stop at end of queue when autoExtendEnabled=false")
 	}
 }
+
+func TestPartySearchTypoFallback(t *testing.T) {
+	now := time.Now().UTC()
+	tracks := []db.TrackRecord{
+		{
+			TrackKey:     "dua-levitating",
+			LibraryID:    "lib1",
+			RelativePath: "Dua Lipa/Levitating.flac",
+			Title:        "Levitating",
+			Artist:       "Dua Lipa",
+			Album:        "Future Nostalgia",
+			Duration:     203,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "dua-dontstart",
+			LibraryID:    "lib1",
+			RelativePath: "Dua Lipa/DontStartNow.flac",
+			Title:        "Don't Start Now (Live)",
+			Artist:       "Dua Lipa",
+			Album:        "Future Nostalgia",
+			Duration:     183,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+	}
+	eng, _, _ := newTestPartyEngine(t, tracks, nil, nil)
+	handler := eng.Handler()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/party/tracks?q="+url.QueryEscape("dua lippa -live"), nil)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp SearchResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Tracks) != 1 || resp.Tracks[0].ID != "dua-levitating" {
+		t.Fatalf("expected fuzzy match [dua-levitating] for 'dua lippa -live', got %+v", resp.Tracks)
+	}
+}

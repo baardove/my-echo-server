@@ -1904,6 +1904,13 @@ func (e *Engine) searchTracksLocked(
 			matches = append(matches, scored{idx: idx, score: sc})
 		}
 	}
+	if len(matches) == 0 && len(posWords) > 0 {
+		for idx, ent := range e.entries {
+			if sc, ok := scoreEntryForClausesMode(ent, clauses, scopeField, allNoField, fullFold, fullNorm, fullCompact, true); ok {
+				matches = append(matches, scored{idx: idx, score: sc})
+			}
+		}
+	}
 
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].score != matches[j].score {

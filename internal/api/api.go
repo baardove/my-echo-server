@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/baardove/my-echo-server/internal/admin"
@@ -55,6 +57,11 @@ type Server struct {
 	netmap    *netmap.Manager
 	tunnel    *tunnel.Manager
 	adminUI   http.Handler
+
+	webCatalog           atomic.Pointer[webCatalogSnapshot]
+	webCatalogMu         sync.Mutex
+	webCatalogRefreshing atomic.Bool
+	webCatalogLastBuild  time.Time
 }
 
 func New(

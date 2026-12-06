@@ -61,9 +61,13 @@ func main() {
 
 	partyEngine := party.NewEngine(cfg, store, artCache)
 	idx := indexer.New(cfg, store, artCache, snapBuilder)
+	var apiServer *api.Server
 
 	// Editorial fetcher (Deezer + Wikipedia) with automatic compressed bundle rebuild + .myecho share mirroring
 	rebuildAndMirrorEditorial := func() {
+		if apiServer != nil {
+			apiServer.TriggerCatalogRefresh()
+		}
 		if _, err := snapBuilder.BuildEditorialBundle(); err != nil {
 			log.Printf("editorial bundle error: %v", err)
 			return
@@ -129,6 +133,9 @@ func main() {
 			}
 		}
 		partyEngine.ReloadCatalog()
+		if apiServer != nil {
+			apiServer.TriggerCatalogRefresh()
+		}
 	}
 
 	edFetcher := editorial.NewFetcher(store, rebuildAndMirrorEditorial)
@@ -151,6 +158,9 @@ func main() {
 
 	idx.SetOnChanged(func() {
 		partyEngine.ReloadCatalog()
+		if apiServer != nil {
+			apiServer.TriggerCatalogRefresh()
+		}
 		spotifyImporter.ResolveAllPlaylists()
 		if cfg.AutoFetchEditorial {
 			edFetcher.TriggerEnrichment()
@@ -164,7 +174,7 @@ func main() {
 	})
 
 	adminUI := admin.NewHandler(cfg, store, idx, partyEngine)
-	apiServer := api.New(cfg, store, artCache, snapBuilder, idx, partyEngine, adminUI)
+	apiServer = api.New(cfg, store, artCache, snapBuilder, idx, partyEngine, adminUI)
 	apiServer.SetEditorialFetcher(edFetcher)
 	apiServer.SetBackfillWorker(backfillWorker)
 	apiServer.SetDJEngine(djEngine)
@@ -175,6 +185,7 @@ func main() {
 	apiServer.SetDLNAManager(dlnaMgr)
 	apiServer.SetNetmapManager(netmapMgr)
 	apiServer.SetTunnelManager(tunnelMgr)
+	go apiServer.WarmCatalog()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

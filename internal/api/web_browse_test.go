@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -459,4 +461,335 @@ func TestHandleWebTracksRanksByRelevanceAndPopularity(t *testing.T) {
 	if resp.Tracks[2].ID != "brother-tag" {
 		t.Fatalf("expected tag-only Brother last, got %q", resp.Tracks[2].ID)
 	}
+}
+
+func TestWebSearchDiacriticsAndTypoFallback(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test_fuzzy.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 4); err != nil {
+		t.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	now := time.Now().UTC()
+	y2020 := 2020
+	tracks := []db.TrackRecord{
+		{
+			TrackKey:     "dua-lev",
+			LibraryID:    "lib1",
+			RelativePath: "Dua Lipa/Levitating.flac",
+			Title:        "Levitating",
+			Artist:       "Dua Lipa",
+			AlbumArtist:  "Dua Lipa",
+			Album:        "Future Nostalgia",
+			Year:         &y2020,
+			Duration:     203,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "dua-live",
+			LibraryID:    "lib1",
+			RelativePath: "Dua Lipa/LevitatingLive.flac",
+			Title:        "Levitating (Live)",
+			Artist:       "Dua Lipa",
+			AlbumArtist:  "Dua Lipa",
+			Album:        "Future Nostalgia",
+			Year:         &y2020,
+			Duration:     215,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "bjork-joga",
+			LibraryID:    "lib1",
+			RelativePath: "Bjork/Joga.flac",
+			Title:        "Jóga",
+			Artist:       "Björk",
+			AlbumArtist:  "Björk",
+			Album:        "Homogenic",
+			Duration:     305,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "vamp-mane",
+			LibraryID:    "lib1",
+			RelativePath: "Vamp/Manemannen.mp3",
+			Title:        "Månemannen",
+			Artist:       "Vamp",
+			AlbumArtist:  "Vamp",
+			Album:        "Månemannen",
+			Duration:     175,
+			Format:       "mp3",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "aha-take",
+			LibraryID:    "lib1",
+			RelativePath: "Aha/TakeOnMe.mp3",
+			Title:        "Take On Me",
+			Artist:       "a-ha",
+			AlbumArtist:  "a-ha",
+			Album:        "Hunting High and Low",
+			Duration:     228,
+			Format:       "mp3",
+			ModifiedAt:   now,
+		},
+	}
+	if _, err := store.CommitScanDelta("lib1", tracks, nil, len(tracks), 1000, 10); err != nil {
+		t.Fatalf("CommitScanDelta: %v", err)
+	}
+
+	srv := &Server{store: store}
+
+	searchTracks := func(qs string) (ids []string, fuzzy bool) {
+		rr := httptest.NewRecorder()
+		srv.handleWebTracks(rr, httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?"+qs, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("tracks %q status=%d body=%s", qs, rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Fuzzy  bool          `json:"fuzzy"`
+			Tracks []webTrackDTO `json:"tracks"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal %q: %v", qs, err)
+		}
+		for _, tr := range resp.Tracks {
+			ids = append(ids, tr.ID)
+		}
+		return ids, resp.Fuzzy
+	}
+
+	// Exact Dua Lipa should NOT trigger fuzzy
+	if ids, fuzzy := searchTracks("q=" + url.QueryEscape("dua lipa")); len(ids) != 2 || fuzzy {
+		t.Fatalf("dua lipa got ids=%v fuzzy=%v, want 2 tracks and fuzzy=false", ids, fuzzy)
+	}
+
+	// Typo "dua lippa" should fall back to fuzzy and still enforce "-live"
+	if ids, fuzzy := searchTracks("q=" + url.QueryEscape("dua lippa -live")); len(ids) != 1 || ids[0] != "dua-lev" || !fuzzy {
+		t.Fatalf("dua lippa -live got ids=%v fuzzy=%v, want [dua-lev] and fuzzy=true", ids, fuzzy)
+	}
+
+	// Diacritics & punctuation folding in strict mode
+	if ids, fuzzy := searchTracks("q=bjork"); len(ids) != 1 || ids[0] != "bjork-joga" || fuzzy {
+		t.Fatalf("bjork got ids=%v fuzzy=%v, want [bjork-joga] fuzzy=false", ids, fuzzy)
+	}
+	if ids, fuzzy := searchTracks("q=manemannen"); len(ids) != 1 || ids[0] != "vamp-mane" || fuzzy {
+		t.Fatalf("manemannen got ids=%v fuzzy=%v, want [vamp-mane] fuzzy=false", ids, fuzzy)
+	}
+	if ids, fuzzy := searchTracks("q=aha"); len(ids) != 1 || ids[0] != "aha-take" || fuzzy {
+		t.Fatalf("aha got ids=%v fuzzy=%v, want [aha-take] fuzzy=false", ids, fuzzy)
+	}
+
+	// Albums & Artists also support tokenized + fuzzy fallback
+	rrAlb := httptest.NewRecorder()
+	srv.handleWebAlbums(rrAlb, httptest.NewRequest(http.MethodGet, "/api/v2/web/albums?q="+url.QueryEscape("dua lippa"), nil))
+	var albResp struct {
+		Fuzzy  bool          `json:"fuzzy"`
+		Albums []webAlbumDTO `json:"albums"`
+	}
+	_ = json.Unmarshal(rrAlb.Body.Bytes(), &albResp)
+	if !albResp.Fuzzy || len(albResp.Albums) != 1 || albResp.Albums[0].AlbumKey != "future nostalgia" {
+		t.Fatalf("albums fuzzy dua lippa got %+v", albResp)
+	}
+
+	rrArt := httptest.NewRecorder()
+	srv.handleWebArtists(rrArt, httptest.NewRequest(http.MethodGet, "/api/v2/web/artists?q="+url.QueryEscape("dua lippa"), nil))
+	var artResp struct {
+		Fuzzy   bool           `json:"fuzzy"`
+		Artists []webArtistDTO `json:"artists"`
+	}
+	_ = json.Unmarshal(rrArt.Body.Bytes(), &artResp)
+	if !artResp.Fuzzy || len(artResp.Artists) != 1 || artResp.Artists[0].ArtistKey != "dua lipa" {
+		t.Fatalf("artists fuzzy dua lippa got %+v", artResp)
+	}
+}
+
+func TestWebCatalogInvalidationAndDetailPointLookups(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test_invalidation.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 4); err != nil {
+		t.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	now := time.Now().UTC()
+	if _, err := store.CommitScanDelta("lib1", []db.TrackRecord{{
+		TrackKey:     "t1",
+		LibraryID:    "lib1",
+		RelativePath: "Artist/Song1.flac",
+		Title:        "Song One",
+		Artist:       "Dua Lipa",
+		AlbumArtist:  "Dua Lipa",
+		Album:        "Debut",
+		Duration:     200,
+		Format:       "flac",
+		ModifiedAt:   now,
+	}}, nil, 1, 1000, 10); err != nil {
+		t.Fatalf("CommitScanDelta: %v", err)
+	}
+	lbl := "Warner"
+	if err := store.MergeAlbumEditorial([]db.AlbumEditorial{{
+		AlbumKey: "debut", Label: &lbl, Genres: []string{"Pop"}, FetchedAt: now,
+	}}); err != nil {
+		t.Fatalf("MergeAlbumEditorial: %v", err)
+	}
+	nat := "British"
+	if err := store.MergeArtistEditorial([]db.ArtistEditorial{{
+		ArtistKey: "dua lipa", ArtistNationality: &nat, FetchedAt: now,
+	}}); err != nil {
+		t.Fatalf("MergeArtistEditorial: %v", err)
+	}
+
+	srv := &Server{store: store}
+	srv.WarmCatalog()
+
+	// Rate track via HTTP handler and verify immediate visibility on next search
+	rateBody, _ := json.Marshal(map[string]any{"trackId": "t1", "rating": 5})
+	rrRate := httptest.NewRecorder()
+	srv.handleWebRate(rrRate, httptest.NewRequest(http.MethodPost, "/api/v2/web/rate", bytes.NewReader(rateBody)))
+	if rrRate.Code != http.StatusOK {
+		t.Fatalf("rate status=%d body=%s", rrRate.Code, rrRate.Body.String())
+	}
+
+	rrMin := httptest.NewRecorder()
+	srv.handleWebTracks(rrMin, httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?minRating=5", nil))
+	var minResp struct {
+		Total  int           `json:"total"`
+		Tracks []webTrackDTO `json:"tracks"`
+	}
+	_ = json.Unmarshal(rrMin.Body.Bytes(), &minResp)
+	if minResp.Total != 1 || minResp.Tracks[0].UserRating != 5 {
+		t.Fatalf("expected rated track immediately after handleWebRate, got %+v", minResp)
+	}
+
+	// Commit another track and verify snapshot invalidates automatically
+	if _, err := store.CommitScanDelta("lib1", []db.TrackRecord{{
+		TrackKey:     "t2",
+		LibraryID:    "lib1",
+		RelativePath: "Artist/Song2.flac",
+		Title:        "Song Two",
+		Artist:       "Dua Lipa",
+		AlbumArtist:  "Dua Lipa",
+		Album:        "Debut",
+		Duration:     210,
+		Format:       "flac",
+		ModifiedAt:   now,
+	}}, nil, 2, 2000, 10); err != nil {
+		t.Fatalf("CommitScanDelta 2: %v", err)
+	}
+
+	// Point-lookup detail endpoints
+	rrTD := httptest.NewRecorder()
+	srv.handleWebTrackDetail(rrTD, httptest.NewRequest(http.MethodGet, "/api/v2/web/track?id=t2", nil))
+	if rrTD.Code != http.StatusOK {
+		t.Fatalf("track detail status=%d body=%s", rrTD.Code, rrTD.Body.String())
+	}
+	var tdResp struct {
+		Track           webTrackDTO         `json:"track"`
+		AlbumEditorial  *db.AlbumEditorial  `json:"albumEditorial"`
+		ArtistEditorial *db.ArtistEditorial `json:"artistEditorial"`
+	}
+	_ = json.Unmarshal(rrTD.Body.Bytes(), &tdResp)
+	if tdResp.Track.ID != "t2" || tdResp.AlbumEditorial == nil || tdResp.ArtistEditorial == nil {
+		t.Fatalf("unexpected track detail response: %+v", tdResp)
+	}
+
+	rrAD := httptest.NewRecorder()
+	srv.handleWebAlbumDetail(rrAD, httptest.NewRequest(http.MethodGet, "/api/v2/web/album?key=debut", nil))
+	if rrAD.Code != http.StatusOK {
+		t.Fatalf("album detail status=%d body=%s", rrAD.Code, rrAD.Body.String())
+	}
+	var adResp struct {
+		Tracks    []webTrackDTO      `json:"tracks"`
+		Editorial *db.AlbumEditorial `json:"editorial"`
+	}
+	_ = json.Unmarshal(rrAD.Body.Bytes(), &adResp)
+	if len(adResp.Tracks) != 2 || adResp.Editorial == nil || *adResp.Editorial.Label != "Warner" {
+		t.Fatalf("unexpected album detail response: %+v", adResp)
+	}
+
+	rrArtD := httptest.NewRecorder()
+	srv.handleWebArtistDetail(rrArtD, httptest.NewRequest(http.MethodGet, "/api/v2/web/artist?key="+url.QueryEscape("dua lipa"), nil))
+	if rrArtD.Code != http.StatusOK {
+		t.Fatalf("artist detail status=%d body=%s", rrArtD.Code, rrArtD.Body.String())
+	}
+	var artDResp struct {
+		TrackCount int                 `json:"trackCount"`
+		AlbumCount int                 `json:"albumCount"`
+		Editorial  *db.ArtistEditorial `json:"editorial"`
+	}
+	_ = json.Unmarshal(rrArtD.Body.Bytes(), &artDResp)
+	if artDResp.TrackCount != 2 || artDResp.AlbumCount != 1 || artDResp.Editorial == nil {
+		t.Fatalf("unexpected artist detail response: %+v", artDResp)
+	}
+}
+
+func BenchmarkWebTracksSearch20k(b *testing.B) {
+	store, err := db.Open(filepath.Join(b.TempDir(), "bench.db"))
+	if err != nil {
+		b.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 16); err != nil {
+		b.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	now := time.Now().UTC()
+	const total = 20000
+	tracks := make([]db.TrackRecord, total)
+	for i := 0; i < total; i++ {
+		artist := fmt.Sprintf("Artist %04d", i%500)
+		album := fmt.Sprintf("Album %04d", i%1500)
+		title := fmt.Sprintf("Track Title Number %d", i)
+		if i < 20 {
+			artist = "Dua Lipa"
+			album = "Future Nostalgia"
+			title = fmt.Sprintf("Levitating %d", i)
+		}
+		tracks[i] = db.TrackRecord{
+			TrackKey:     fmt.Sprintf("trk-%05d", i),
+			LibraryID:    "lib1",
+			RelativePath: fmt.Sprintf("%s/%s/%05d.flac", artist, album, i),
+			Title:        title,
+			Artist:       artist,
+			AlbumArtist:  artist,
+			Album:        album,
+			Duration:     200,
+			Format:       "flac",
+			ModifiedAt:   now,
+		}
+	}
+	if _, err := store.CommitScanDelta("lib1", tracks, nil, total, 1000000, 10); err != nil {
+		b.Fatalf("CommitScanDelta: %v", err)
+	}
+
+	srv := &Server{store: store}
+	srv.WarmCatalog()
+
+	b.Run("Exact_DuaLipa", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			rr := httptest.NewRecorder()
+			srv.handleWebTracks(rr, httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?q=dua+lipa", nil))
+			if rr.Code != http.StatusOK {
+				b.Fatalf("status=%d", rr.Code)
+			}
+		}
+	})
+
+	b.Run("Fuzzy_DuaLippa", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			rr := httptest.NewRecorder()
+			srv.handleWebTracks(rr, httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?q=dua+lippa", nil))
+			if rr.Code != http.StatusOK {
+				b.Fatalf("status=%d", rr.Code)
+			}
+		}
+	})
 }

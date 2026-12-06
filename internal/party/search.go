@@ -334,6 +334,123 @@ func scoreEntryForClauses(
 	allNoField bool,
 	fullFold, fullNorm, fullCompact string,
 ) (int, bool) {
+	return scoreEntryForClausesMode(ent, clauses, scopeField, allNoField, fullFold, fullNorm, fullCompact, false)
+}
+
+func partyDamerauLevenshteinMax(a, b string, maxDist int) int {
+	if a == b {
+		return 0
+	}
+	ra := []rune(a)
+	rb := []rune(b)
+	la, lb := len(ra), len(rb)
+	diff := la - lb
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > maxDist {
+		return maxDist + 1
+	}
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev2 := make([]int, lb+1)
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		rowMin := curr[0]
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			d := prev[j] + 1
+			if ins := curr[j-1] + 1; ins < d {
+				d = ins
+			}
+			if sub := prev[j-1] + cost; sub < d {
+				d = sub
+			}
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				if trans := prev2[j-2] + 1; trans < d {
+					d = trans
+				}
+			}
+			curr[j] = d
+			if d < rowMin {
+				rowMin = d
+			}
+		}
+		if rowMin > maxDist {
+			return maxDist + 1
+		}
+		prev2, prev, curr = prev, curr, prev2
+	}
+	if prev[lb] > maxDist {
+		return maxDist + 1
+	}
+	return prev[lb]
+}
+
+func partyFuzzyMaxDist(runeLen int) int {
+	switch {
+	case runeLen <= 3:
+		return 0
+	case runeLen <= 6:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func partyFuzzyWordMatch(words []string, fieldCompact string, c searchClause) (int, bool) {
+	needle := c.textCompact
+	if needle == "" {
+		needle = c.textNorm
+	}
+	nLen := len([]rune(needle))
+	maxD := partyFuzzyMaxDist(nLen)
+	if maxD == 0 {
+		return 0, false
+	}
+	best := maxD + 1
+	for _, w := range words {
+		if len([]rune(w)) < 3 {
+			continue
+		}
+		if d := partyDamerauLevenshteinMax(needle, w, best-1); d < best {
+			best = d
+			if best == 1 {
+				break
+			}
+		}
+	}
+	if fieldCompact != "" && len([]rune(fieldCompact)) >= 4 {
+		if d := partyDamerauLevenshteinMax(needle, fieldCompact, best-1); d < best {
+			best = d
+		}
+	}
+	if best <= maxD {
+		return best, true
+	}
+	return 0, false
+}
+
+func scoreEntryForClausesMode(
+	ent indexedEntry,
+	clauses []searchClause,
+	scopeField string,
+	allNoField bool,
+	fullFold, fullNorm, fullCompact string,
+	fuzzy bool,
+) (int, bool) {
 	for _, c := range clauses {
 		if c.exclude && entryMatchesField(ent, c.field, c) {
 			return 0, false
@@ -363,10 +480,17 @@ func scoreEntryForClauses(
 
 		tTier, aTier, albTier := 0, 0, 0
 		auxHit := false
+		fuzzyDist := 0
 
 		switch tf {
 		case "track":
 			tTier = fieldMatchTier(ent.titleFold, ent.titleNorm, ent.titleCompact, ent.titleWords, c)
+			if tTier == 0 && fuzzy {
+				if d, ok := partyFuzzyWordMatch(ent.titleWords, ent.titleCompact, c); ok {
+					tTier = 1
+					fuzzyDist = d
+				}
+			}
 			if tTier == 0 {
 				return 0, false
 			}
@@ -374,11 +498,31 @@ func scoreEntryForClauses(
 			a1 := fieldMatchTier(ent.artistFold, ent.artistNorm, ent.artistCompact, ent.artistWords, c)
 			a2 := fieldMatchTier(ent.albumArtistFold, ent.albumArtistNorm, ent.albumArtistCompact, ent.albumArtistWords, c)
 			aTier = max(a1, a2)
+			if aTier == 0 && fuzzy {
+				d1, ok1 := partyFuzzyWordMatch(ent.artistWords, ent.artistCompact, c)
+				d2, ok2 := partyFuzzyWordMatch(ent.albumArtistWords, ent.albumArtistCompact, c)
+				if ok1 || ok2 {
+					aTier = 1
+					if ok1 && ok2 {
+						fuzzyDist = min(d1, d2)
+					} else if ok1 {
+						fuzzyDist = d1
+					} else {
+						fuzzyDist = d2
+					}
+				}
+			}
 			if aTier == 0 {
 				return 0, false
 			}
 		case "album":
 			albTier = fieldMatchTier(ent.albumFold, ent.albumNorm, ent.albumCompact, ent.albumWords, c)
+			if albTier == 0 && fuzzy {
+				if d, ok := partyFuzzyWordMatch(ent.albumWords, ent.albumCompact, c); ok {
+					albTier = 1
+					fuzzyDist = d
+				}
+			}
 			if albTier == 0 {
 				return 0, false
 			}
@@ -396,6 +540,30 @@ func scoreEntryForClauses(
 			auxHit = (c.textFold != "" && strings.Contains(ent.genreFold, c.textFold)) ||
 				sliceHasMatch(ent.tagsFold, c) ||
 				(ent.yearString != "" && c.textFold != "" && strings.Contains(ent.yearString, c.textFold))
+			if tTier == 0 && aTier == 0 && albTier == 0 && !auxHit && fuzzy {
+				if d, ok := partyFuzzyWordMatch(ent.titleWords, ent.titleCompact, c); ok {
+					tTier = 1
+					fuzzyDist = d
+				}
+				d1, ok1 := partyFuzzyWordMatch(ent.artistWords, ent.artistCompact, c)
+				d2, ok2 := partyFuzzyWordMatch(ent.albumArtistWords, ent.albumArtistCompact, c)
+				if ok1 || ok2 {
+					aTier = 1
+					d := d1
+					if !ok1 || (ok2 && d2 < d1) {
+						d = d2
+					}
+					if fuzzyDist == 0 || d < fuzzyDist {
+						fuzzyDist = d
+					}
+				}
+				if d, ok := partyFuzzyWordMatch(ent.albumWords, ent.albumCompact, c); ok {
+					albTier = 1
+					if fuzzyDist == 0 || d < fuzzyDist {
+						fuzzyDist = d
+					}
+				}
+			}
 			if tTier == 0 && aTier == 0 && albTier == 0 && !auxHit {
 				return 0, false
 			}
@@ -413,6 +581,9 @@ func scoreEntryForClauses(
 		}
 		if c.required {
 			bestTok += 20
+		}
+		if fuzzyDist > 0 {
+			bestTok -= fuzzyDist * 12
 		}
 		total += bestTok
 

@@ -3198,6 +3198,8 @@ let libOffset = 0;
 let libHasMore = false;
 let libLoading = false;
 let libFetchGen = 0;
+let libAbortController = null;
+let libSortExplicitForSearch = false;
 let libLoadedTracks = [];
 let lastLibGroupKey = null;
 let lastLibGroupGrid = null;
@@ -4590,6 +4592,7 @@ function setLibSubView(view, btn, opts = {}) {
 }
 function setLibSort(sort, btn, opts = {}) {
   libSort = sort;
+  libSortExplicitForSearch = !!(document.getElementById("libSearch")?.value || "").trim();
   libOffset = 0;
   document.querySelectorAll("#libSortChips .chip").forEach(b => b.classList.toggle("active", b.dataset.sort === sort || b === btn));
   loadLibrary(false);
@@ -4597,6 +4600,7 @@ function setLibSort(sort, btn, opts = {}) {
   if (!opts.skipURL && currentTab === "library") syncBrowserURL({ replace: true });
 }
 function onLibrarySearchInput() {
+  libSortExplicitForSearch = false;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { libOffset = 0; loadLibrary(false); savePersistentState(true); syncBrowserURL({ replace: true }); }, 200);
 }
@@ -4627,11 +4631,17 @@ async function loadLibrary(append) {
   libLoading = true;
 
   const filterQS = buildFilterQueryString();
-  const q = encodeURIComponent(document.getElementById("libSearch").value.trim());
+  const rawSearchVal = (document.getElementById("libSearch")?.value || "").trim();
+  const hasSearchQuery = !!rawSearchVal;
+  const q = encodeURIComponent(rawSearchVal);
   const container = document.getElementById("libContent");
   const loadMoreBtn = document.getElementById("libLoadMore");
 
   if (!append) {
+    if (libAbortController) {
+      try { libAbortController.abort(); } catch (e) {}
+    }
+    libAbortController = new AbortController();
     container.innerHTML = "";
     lastLibGroupKey = null;
     lastLibGroupGrid = null;
@@ -4642,15 +4652,16 @@ async function loadLibrary(append) {
     loadMoreBtn.disabled = true;
     loadMoreBtn.classList.remove("hidden");
   }
+  const fetchOpts = libAbortController ? { headers: HEADERS, signal: libAbortController.signal } : { headers: HEADERS };
 
   const sortName = libSort === "release" ? "by Release Year" : (libSort === "rating" ? "by Star Rating" : (libSort === "title" ? "A–Z" : "Newest Added"));
 
   try {
     if (libSubView === "albums") {
-      const res = await fetch(`/api/v2/web/albums?sort=${libSort}&offset=${libOffset}&limit=60${filterQS ? "&" + filterQS : ""}`, { headers: HEADERS });
+      const res = await fetch(`/api/v2/web/albums?sort=${libSort}&offset=${libOffset}&limit=60${filterQS ? "&" + filterQS : ""}`, fetchOpts);
       const data = await res.json();
       if (myGen !== libFetchGen) return;
-      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} albums · sorted ${sortName}`;
+      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} ${data.fuzzy ? "close matches" : "albums"} · sorted ${sortName}`;
       for (const alb of data.albums || []) {
         const gKey = libSort === "release"
           ? computeReleaseGroup(alb.year, alb.releaseDate)
@@ -4677,18 +4688,22 @@ async function loadLibrary(append) {
       libOffset += (data.albums || []).length;
       libHasMore = !!data.hasMore;
     } else if (libSubView === "tracks") {
-      const res = await fetch(`/api/v2/web/tracks?sort=${libSort}&offset=${libOffset}&limit=60${filterQS ? "&" + filterQS : ""}`, { headers: HEADERS });
+      const effectiveSort = (hasSearchQuery && !libSortExplicitForSearch) ? "relevance" : libSort;
+      const trackSortLabel = effectiveSort === "relevance" ? "by Relevance" : sortName;
+      const res = await fetch(`/api/v2/web/tracks?sort=${effectiveSort}&offset=${libOffset}&limit=60${filterQS ? "&" + filterQS : ""}`, fetchOpts);
       const data = await res.json();
       if (myGen !== libFetchGen) return;
-      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} tracks · sorted ${sortName}`;
+      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} ${data.fuzzy ? "close matches" : "tracks"} · sorted ${trackSortLabel}`;
       const batch = data.tracks || [];
       const baseIndex = libLoadedTracks.length;
       libLoadedTracks.push(...batch);
       batch.forEach((tr, i) => {
-        const gKey = libSort === "release"
-          ? computeReleaseGroup(tr.year, "")
-          : (libSort === "rating" ? computeRatingGroup(tr.userRating)
-          : (libSort === "title" ? computeLetterGroup(tr.title) : computeArrivalGroup(tr.arrivalUnix)));
+        const gKey = effectiveSort === "relevance"
+          ? (data.fuzzy ? "Close Matches" : "Best Matches")
+          : (effectiveSort === "release"
+            ? computeReleaseGroup(tr.year, "")
+            : (effectiveSort === "rating" ? computeRatingGroup(tr.userRating)
+            : (effectiveSort === "title" ? computeLetterGroup(tr.title) : computeArrivalGroup(tr.arrivalUnix))));
         if (gKey !== lastLibGroupKey || !lastLibGroupGrid) {
           lastLibGroupKey = gKey;
           lastLibGroupGrid = appendGroupSection(container, gKey, "mac-track-table");
@@ -4699,10 +4714,10 @@ async function loadLibrary(append) {
       libOffset += batch.length;
       libHasMore = !!data.hasMore;
     } else if (libSubView === "artists") {
-      const res = await fetch(`/api/v2/web/artists?offset=${libOffset}&limit=80${filterQS ? "&" + filterQS : ""}`, { headers: HEADERS });
+      const res = await fetch(`/api/v2/web/artists?offset=${libOffset}&limit=80${filterQS ? "&" + filterQS : ""}`, fetchOpts);
       const data = await res.json();
       if (myGen !== libFetchGen) return;
-      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} artists · A–Z`;
+      document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} ${data.fuzzy ? "close matches" : "artists"} · A–Z`;
       for (const art of data.artists || []) {
         const gKey = computeLetterGroup(art.name);
         if (gKey !== lastLibGroupKey || !lastLibGroupGrid) {
@@ -4724,7 +4739,7 @@ async function loadLibrary(append) {
       libOffset += (data.artists || []).length;
       libHasMore = !!data.hasMore;
     } else if (libSubView === "playlists") {
-      const res = await fetch(`/api/v2/web/playlists`, { headers: HEADERS });
+      const res = await fetch(`/api/v2/web/playlists`, fetchOpts);
       const data = await res.json();
       if (myGen !== libFetchGen) return;
       const allPls = setPlaylistsCache(data.playlists || []);
@@ -4803,6 +4818,9 @@ async function loadLibrary(append) {
       }
     }
     syncPlayingRows();
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
   } finally {
     if (myGen === libFetchGen) {
       libLoading = false;

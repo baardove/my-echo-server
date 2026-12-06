@@ -66,6 +66,17 @@ func (s *Server) buildWebPlaylistDTO(p db.SharedPlaylist, byID map[string]webTra
 }
 
 func (s *Server) loadWebTrackLookup() map[string]webTrackDTO {
+	if snap, err := s.getWebCatalog(); err == nil && snap != nil {
+		byID := make(map[string]webTrackDTO, len(snap.tracks)*2)
+		for _, it := range snap.tracks {
+			byID[it.dto.ID] = it.dto
+			byID[it.rec.TrackKey] = it.dto
+			if it.rec.LegacyID != "" {
+				byID[it.rec.LegacyID] = it.dto
+			}
+		}
+		return byID
+	}
 	tracks, _ := s.store.LoadAllTracks()
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()

@@ -492,13 +492,8 @@ func (s *Server) handleWebPlayed(w http.ResponseWriter, r *http.Request) {
 	tid := strings.TrimSpace(req.TrackID)
 	now := time.Now().UTC()
 	curCount := 0
-	if list, err := s.store.ListTrackStats(); err == nil {
-		for _, st := range list {
-			if st.TrackID == tid {
-				curCount = st.UserPlayCount
-				break
-			}
-		}
+	if st, err := s.store.GetTrackStats(tid); err == nil && st != nil {
+		curCount = st.UserPlayCount
 	}
 	nextCount := curCount + 1
 	_ = s.store.MergeTrackStats([]db.SharedTrackStats{{
@@ -507,5 +502,8 @@ func (s *Server) handleWebPlayed(w http.ResponseWriter, r *http.Request) {
 		LastPlayedAt:  &now,
 		UpdatedAt:     now,
 	}})
+	if snap := s.webCatalog.Load(); snap != nil && len(snap.tracks) >= syncRebuildTrackThreshold {
+		s.TriggerCatalogRefresh()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "userPlayCount": nextCount})
 }
