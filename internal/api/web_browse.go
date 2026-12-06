@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	mathrand "math/rand"
 	"net/http"
 	"net/url"
@@ -11,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/baardove/my-echo-server/internal/config"
 	"github.com/baardove/my-echo-server/internal/db"
 	"github.com/baardove/my-echo-server/internal/editorial"
 	qrcode "github.com/skip2/go-qrcode"
+	"golang.org/x/text/unicode/norm"
 )
 
 type webTrackDTO struct {
@@ -293,13 +296,37 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 			return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
 		})
 	default:
-		sort.Slice(items, func(i, j int) bool {
-			ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
-			if ti != tj {
-				return ti < tj
+		if len(tokens) > 0 && (sortMode == "" || sortMode == "relevance") {
+			scoreMap := make(map[string]int, len(items))
+			for _, it := range items {
+				scoreMap[it.ID] = scoreWebTrackMatch(it, scope, tokens)
 			}
-			return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
-		})
+			sort.Slice(items, func(i, j int) bool {
+				si, sj := scoreMap[items[i].ID], scoreMap[items[j].ID]
+				if si != sj {
+					return si > sj
+				}
+				if items[i].OnlinePopularity != items[j].OnlinePopularity {
+					return items[i].OnlinePopularity > items[j].OnlinePopularity
+				}
+				if items[i].UserRating != items[j].UserRating {
+					return items[i].UserRating > items[j].UserRating
+				}
+				ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
+				if ti != tj {
+					return ti < tj
+				}
+				return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
+			})
+		} else {
+			sort.Slice(items, func(i, j int) bool {
+				ti, tj := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
+				if ti != tj {
+					return ti < tj
+				}
+				return strings.ToLower(items[i].Artist) < strings.ToLower(items[j].Artist)
+			})
+		}
 	}
 
 	total := len(items)
@@ -1454,6 +1481,319 @@ func matchesWebTokens(dto webTrackDTO, scope string, tokens []simpleToken) bool 
 		}
 	}
 	return true
+}
+
+func webFoldText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	var pre strings.Builder
+	pre.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case 'ø':
+			pre.WriteString("o")
+		case 'æ':
+			pre.WriteString("ae")
+		case 'å':
+			pre.WriteString("a")
+		case 'ß':
+			pre.WriteString("ss")
+		case 'ð':
+			pre.WriteString("d")
+		case 'þ':
+			pre.WriteString("th")
+		case 'ł':
+			pre.WriteString("l")
+		case 'œ':
+			pre.WriteString("oe")
+		default:
+			pre.WriteRune(r)
+		}
+	}
+	decomposed := norm.NFD.String(pre.String())
+	var out strings.Builder
+	out.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+func webNormWords(folded string) string {
+	var b strings.Builder
+	b.Grow(len(folded))
+	lastSpace := true
+	for _, r := range folded {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func webCompactAlnum(folded string) string {
+	var b strings.Builder
+	b.Grow(len(folded))
+	for _, r := range folded {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func webContainsPhrase(normHaystack, normNeedle string) bool {
+	if normHaystack == "" || normNeedle == "" {
+		return false
+	}
+	return normHaystack == normNeedle ||
+		strings.HasPrefix(normHaystack, normNeedle+" ") ||
+		strings.HasSuffix(normHaystack, " "+normNeedle) ||
+		strings.Contains(normHaystack, " "+normNeedle+" ")
+}
+
+func webFieldTier(fieldFold, fieldNorm, fieldCompact, tokFold, tokNorm, tokCompact string) int {
+	if (tokFold != "" && fieldFold == tokFold) ||
+		(tokNorm != "" && fieldNorm == tokNorm) ||
+		(len(tokCompact) >= 3 && fieldCompact == tokCompact) {
+		return 4
+	}
+	if tokNorm != "" && webContainsPhrase(fieldNorm, tokNorm) {
+		return 3
+	}
+	if tokNorm != "" && (strings.HasPrefix(fieldNorm, tokNorm) || strings.Contains(fieldNorm, " "+tokNorm)) {
+		return 2
+	}
+	if len(tokCompact) >= 3 && strings.HasPrefix(fieldCompact, tokCompact) {
+		return 2
+	}
+	if (tokFold != "" && strings.Contains(fieldFold, tokFold)) ||
+		(tokNorm != "" && strings.Contains(fieldNorm, tokNorm)) ||
+		(len(tokCompact) >= 4 && strings.Contains(fieldCompact, tokCompact)) {
+		return 1
+	}
+	return 0
+}
+
+func webTrackPopularityScore(dto webTrackDTO) int {
+	popPts := 0
+	if dto.OnlinePopularity > 0 {
+		p := min(100, dto.OnlinePopularity)
+		popPts = p * 80 / 100
+	} else if dto.OnlineListeners != nil && *dto.OnlineListeners > 0 {
+		popPts = min(70, int(math.Log10(float64(*dto.OnlineListeners+1))*12))
+	} else if dto.OnlinePlayCount != nil && *dto.OnlinePlayCount > 0 {
+		popPts = min(65, int(math.Log10(float64(*dto.OnlinePlayCount+1))*9))
+	}
+	ratingPts := 0
+	switch dto.UserRating {
+	case 5:
+		ratingPts = 20
+	case 4:
+		ratingPts = 14
+	case 3:
+		ratingPts = 6
+	case 2:
+		ratingPts = -5
+	case 1:
+		ratingPts = -15
+	}
+	playPts := 0
+	if dto.UserPlayCount > 0 {
+		playPts = min(15, int(math.Log2(float64(dto.UserPlayCount+1))*4))
+	}
+	total := popPts + ratingPts + playPts
+	if total < -15 {
+		return -15
+	}
+	if total > 115 {
+		return 115
+	}
+	return total
+}
+
+func scoreWebTrackMatch(dto webTrackDTO, scope string, tokens []simpleToken) int {
+	popScore := webTrackPopularityScore(dto)
+	titleFold := webFoldText(dto.Title)
+	titleNorm := webNormWords(titleFold)
+	titleCompact := webCompactAlnum(titleFold)
+	artistFold := webFoldText(dto.Artist)
+	artistNorm := webNormWords(artistFold)
+	artistCompact := webCompactAlnum(artistFold)
+	albArtistFold := webFoldText(dto.AlbumArtist)
+	albArtistNorm := webNormWords(albArtistFold)
+	albArtistCompact := webCompactAlnum(albArtistFold)
+	albumFold := webFoldText(dto.Album)
+	albumNorm := webNormWords(albumFold)
+	albumCompact := webCompactAlnum(albumFold)
+
+	var posWords []string
+	var titleToks, artistToks, titleOnlyToks, artistOnlyToks []string
+	allNoField := true
+	primaryCovered := 0
+	posCount := 0
+	matchedTitleChars := 0
+	total := 0
+
+	scopeField := ""
+	if scope == "track" || scope == "artist" || scope == "album" {
+		scopeField = scope
+	}
+
+	for _, tok := range tokens {
+		if tok.exclude {
+			continue
+		}
+		posCount++
+		if tok.field != "" {
+			allNoField = false
+		}
+		f := tok.field
+		if f == "" {
+			f = scopeField
+		}
+		tokFold := webFoldText(tok.val)
+		tokNorm := webNormWords(tokFold)
+		tokCompact := webCompactAlnum(tokFold)
+		if tokNorm != "" {
+			posWords = append(posWords, tokNorm)
+		} else if tokFold != "" {
+			posWords = append(posWords, tokFold)
+		}
+
+		tTier, aTier, albTier := 0, 0, 0
+		if f == "" || f == "track" {
+			tTier = webFieldTier(titleFold, titleNorm, titleCompact, tokFold, tokNorm, tokCompact)
+		}
+		if f == "" || f == "artist" {
+			a1 := webFieldTier(artistFold, artistNorm, artistCompact, tokFold, tokNorm, tokCompact)
+			a2 := webFieldTier(albArtistFold, albArtistNorm, albArtistCompact, tokFold, tokNorm, tokCompact)
+			aTier = max(a1, a2)
+		}
+		if f == "" || f == "album" {
+			albTier = webFieldTier(albumFold, albumNorm, albumCompact, tokFold, tokNorm, tokCompact)
+		}
+
+		titleScores := [5]int{0, 38, 75, 95, 110}
+		artistScores := [5]int{0, 28, 62, 82, 100}
+		albumScores := [5]int{0, 12, 24, 34, 45}
+		bestTok := max(titleScores[tTier], max(artistScores[aTier], albumScores[albTier]))
+		if bestTok == 0 {
+			bestTok = 10
+		}
+		if tTier > 0 && aTier > 0 {
+			bestTok += 15
+		}
+		if tok.field != "" {
+			bestTok += 30
+		}
+		total += bestTok
+
+		tokWord := tokNorm
+		if tokWord == "" {
+			tokWord = tokFold
+		}
+		if tTier > 0 || aTier > 0 {
+			primaryCovered++
+		}
+		if tTier > 0 {
+			titleToks = append(titleToks, tokWord)
+			matchedTitleChars += len(tokWord)
+			if aTier == 0 {
+				titleOnlyToks = append(titleOnlyToks, tokWord)
+			}
+		}
+		if aTier > 0 {
+			artistToks = append(artistToks, tokWord)
+			if tTier == 0 {
+				artistOnlyToks = append(artistOnlyToks, tokWord)
+			}
+		}
+	}
+
+	if posCount == 0 {
+		return 100 + popScore
+	}
+
+	fullNorm := strings.Join(posWords, " ")
+	fullFold := webFoldText(fullNorm)
+	fullCompact := webCompactAlnum(fullFold)
+	if allNoField && fullNorm != "" {
+		switch {
+		case titleNorm == fullNorm || (fullFold != "" && titleFold == fullFold) || (len(fullCompact) >= 3 && titleCompact == fullCompact):
+			total += 1000
+		case strings.HasPrefix(titleNorm, fullNorm+" ") || (fullFold != "" && strings.HasPrefix(titleFold, fullFold)):
+			total += 820
+		case webContainsPhrase(titleNorm, fullNorm):
+			total += 680
+		case fullFold != "" && strings.Contains(titleFold, fullFold):
+			total += 580
+		case artistNorm == fullNorm || (fullFold != "" && artistFold == fullFold) || (len(fullCompact) >= 3 && artistCompact == fullCompact) ||
+			albArtistNorm == fullNorm || (len(fullCompact) >= 3 && albArtistCompact == fullCompact):
+			total += 640
+		case strings.HasPrefix(artistNorm, fullNorm+" ") || (fullFold != "" && strings.HasPrefix(artistFold, fullFold)):
+			total += 500
+		case webContainsPhrase(artistNorm, fullNorm):
+			total += 420
+		case albumNorm == fullNorm || (fullFold != "" && albumFold == fullFold):
+			total += 340
+		case strings.HasPrefix(albumNorm, fullNorm+" ") || (fullFold != "" && strings.HasPrefix(albumFold, fullFold)):
+			total += 240
+		}
+	}
+
+	if len(titleToks) > 0 && len(artistToks) > 0 {
+		if primaryCovered == posCount {
+			total += 520
+		} else {
+			total += 180
+		}
+		tSlice := titleOnlyToks
+		if len(tSlice) == 0 {
+			tSlice = titleToks
+		}
+		aSlice := artistOnlyToks
+		if len(aSlice) == 0 {
+			aSlice = artistToks
+		}
+		tPhrase := strings.Join(tSlice, " ")
+		aPhrase := strings.Join(aSlice, " ")
+		if tPhrase != "" {
+			tCompact := webCompactAlnum(tPhrase)
+			switch {
+			case titleNorm == tPhrase || (len(tCompact) >= 3 && titleCompact == tCompact):
+				total += 480
+			case strings.HasPrefix(titleNorm, tPhrase+" ") || strings.HasPrefix(titleNorm, tPhrase):
+				total += 320
+			case webContainsPhrase(titleNorm, tPhrase):
+				total += 200
+			}
+		}
+		if aPhrase != "" {
+			aCompact := webCompactAlnum(aPhrase)
+			switch {
+			case artistNorm == aPhrase || albArtistNorm == aPhrase || (len(aCompact) >= 3 && (artistCompact == aCompact || albArtistCompact == aCompact)):
+				total += 160
+			case webContainsPhrase(artistNorm, aPhrase) || webContainsPhrase(albArtistNorm, aPhrase):
+				total += 80
+			}
+		}
+	}
+
+	if matchedTitleChars > 0 && len(titleNorm) > 0 {
+		total += min(25, (25*matchedTitleChars)/max(1, len(titleNorm)))
+	}
+
+	return total + popScore
 }
 
 // --- Star Ratings & Advanced Search Facets ---

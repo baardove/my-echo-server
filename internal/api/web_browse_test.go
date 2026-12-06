@@ -373,3 +373,90 @@ func TestWebTracksAdvancedFiltersAndFacets(t *testing.T) {
 		t.Fatalf("albums format=hires total=%d, want 1", albResp.Total)
 	}
 }
+
+func TestHandleWebTracksRanksByRelevanceAndPopularity(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test_search.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.UpsertLibrary("lib1", "Music", "/music", 4); err != nil {
+		t.Fatalf("UpsertLibrary: %v", err)
+	}
+
+	now := time.Now().UTC()
+	tracks := []db.TrackRecord{
+		{
+			TrackKey:     "brother-tag",
+			LibraryID:    "lib1",
+			RelativePath: "Morten/Brother.flac",
+			Title:        "Brother",
+			Artist:       "Morten Harket",
+			Album:        "Brother",
+			Tags:         []string{"a-ha"},
+			Duration:     240,
+			Format:       "flac",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "crying-aha",
+			LibraryID:    "lib1",
+			RelativePath: "Aha/Crying.mp3",
+			Title:        "Crying In the Rain",
+			Artist:       "a-ha",
+			Album:        "1990s",
+			Duration:     250,
+			Format:       "mp3",
+			ModifiedAt:   now,
+		},
+		{
+			TrackKey:     "takeonme-aha",
+			LibraryID:    "lib1",
+			RelativePath: "Aha/TakeOnMe.mp3",
+			Title:        "Take On Me",
+			Artist:       "A-Ha",
+			Album:        "Hunting High and Low",
+			Duration:     228,
+			Format:       "mp3",
+			ModifiedAt:   now,
+		},
+	}
+	if _, err := store.CommitScanDelta("lib1", tracks, nil, len(tracks), 1000, 10); err != nil {
+		t.Fatalf("CommitScanDelta: %v", err)
+	}
+	popHigh := 96
+	popLow := 35
+	if err := store.MergeTrackStats([]db.SharedTrackStats{
+		{TrackID: "takeonme-aha", OnlinePopularity: &popHigh, UpdatedAt: now},
+		{TrackID: "crying-aha", OnlinePopularity: &popLow, UpdatedAt: now},
+	}); err != nil {
+		t.Fatalf("MergeTrackStats: %v", err)
+	}
+
+	srv := &Server{store: store}
+
+	// Artist query ranks by relevance & popularity, NOT alphabetically ("Brother" first)
+	rr := httptest.NewRecorder()
+	srv.handleWebTracks(rr, httptest.NewRequest(http.MethodGet, "/api/v2/web/tracks?q=a-ha", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d", rr.Code)
+	}
+	var resp struct {
+		Tracks []webTrackDTO `json:"tracks"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Tracks) != 3 {
+		t.Fatalf("expected 3 tracks, got %d", len(resp.Tracks))
+	}
+	if resp.Tracks[0].ID != "takeonme-aha" {
+		t.Fatalf("expected most popular A-Ha track first, got %q", resp.Tracks[0].ID)
+	}
+	if resp.Tracks[1].ID != "crying-aha" {
+		t.Fatalf("expected Crying In the Rain second, got %q", resp.Tracks[1].ID)
+	}
+	if resp.Tracks[2].ID != "brother-tag" {
+		t.Fatalf("expected tag-only Brother last, got %q", resp.Tracks[2].ID)
+	}
+}
